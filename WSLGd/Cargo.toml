@@ -1,0 +1,17 @@
+[package]
+name = "wslgd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "WSLGd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "inotify", "mount", "poll", "resource", "signal", "user"] }
+
+[profile.release]
+debug = 1
