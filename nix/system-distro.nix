@@ -134,7 +134,10 @@ let
     "/usr/sbin/iptables"
   ];
 
-  version = "${lib.substring 0 8 date}-${lib.substring 0 7 revision}";
+  release = (lib.importTOML ../WSLGd/Cargo.toml).package.version;
+  version =
+    assert release == (lib.importTOML ../dwm-bridge/Cargo.toml).workspace.package.version;
+    "${release}-${lib.substring 0 8 date}-${lib.substring 0 7 revision}";
 
   etc = {
     "wsl.conf" = ../config/wsl.conf;
@@ -273,7 +276,7 @@ runCommand "wslg-system-distro.tar"
   {
     nativeBuildInputs = [ fakeroot ];
     closure = closureInfo { rootPaths = [ root ]; };
-    passthru = { inherit root; };
+    passthru = { inherit root release; };
   }
   ''
     mkdir -p root/nix/store

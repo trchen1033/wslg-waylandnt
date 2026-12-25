@@ -8,7 +8,10 @@
 let
   arch = if stdenv.hostPlatform.isAarch64 then "arm64" else "x64";
 in
-runCommand "system_${arch}.vhd" { nativeBuildInputs = [ e2fsprogs ]; } ''
+runCommand "system_${arch}.vhd" {
+  nativeBuildInputs = [ e2fsprogs ];
+  passthru = { inherit (system-distro) release; };
+} ''
   # As large as the archive, which has more overhead than ext4. If that is ever not
   # enough, then mkfs.ext4 fails.
   size=$(($(stat -Lc %s ${system-distro}) / 4096 * 4096))

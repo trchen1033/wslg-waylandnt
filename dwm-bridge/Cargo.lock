@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "bridge-proto"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "postcard",
  "serde",
@@ -316,7 +316,7 @@ checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
 
 [[package]]
 name = "dwm-bridge"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "bridge-proto",
  "libc",
@@ -889,7 +889,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "section-helper"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "libc",
 ]
@@ -1543,7 +1543,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wlhost"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "bridge-proto",
  "windows",
