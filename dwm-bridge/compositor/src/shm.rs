@@ -14,6 +14,37 @@ use std::{
 
 const ARENA_SIZE: usize = 128 << 20;
 
+/// Where the bridge and the section helper find each other. Removed when dropped.
+pub struct HandshakeDir(String);
+
+impl HandshakeDir {
+    pub fn create(path: String) -> Result<Self> {
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for HandshakeDir {
+    fn drop(&mut self) {
+        remove_dir(&self.0);
+    }
+}
+
+/// Another thread may still be adding files, which makes this fail. Once it is gone,
+/// they cannot be added any more.
+fn remove_dir(path: &str) {
+    for _ in 0..100 {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(1)),
+            _ => break,
+        }
+    }
+}
+
 pub struct Arena {
     ptr: *mut u8,
     pub name: String,
@@ -27,14 +58,13 @@ unsafe impl Send for Arena {}
 impl Arena {
     pub const SIZE: u64 = ARENA_SIZE as u64;
 
-    /// Takes a few hundred milliseconds; call it off the main thread. `dir` is
-    /// created for the handshake with the helper and removed again.
+    /// Takes a few hundred milliseconds; call it off the main thread. Removes
+    /// `dir`, the path of a [`HandshakeDir`], as soon as it isn't needed any more.
     pub fn create(helper: &Path, dir: &str, in_system_distro: bool) -> Result<Self> {
         let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let name = format!("{{{}}}", uuid.trim());
-        std::fs::create_dir(dir)?;
         let result = Self::create_in(dir, &name, helper, in_system_distro);
-        let _ = std::fs::remove_dir_all(dir);
+        remove_dir(dir);
         let (fd, keepalive) = result?;
         let ptr = unsafe {
             let prot = libc::PROT_READ | libc::PROT_WRITE;
@@ -154,6 +184,21 @@ fn receive_fd(stream: &UnixStream) -> Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_dir_is_removed_while_files_are_added() {
+        let path = std::env::temp_dir().join(format!("handshake-{}", std::process::id()));
+        for _ in 0..200 {
+            let dir = HandshakeDir::create(path.to_str().unwrap().into()).unwrap();
+            let file = path.clone();
+            let adding = std::thread::spawn(move || {
+                (0..20).for_each(|i| drop(std::fs::write(file.join(i.to_string()), "")));
+            });
+            drop(dir);
+            adding.join().unwrap();
+            assert!(!path.exists());
+        }
+    }
 
     #[test]
     fn allocator_reuses_gaps() {

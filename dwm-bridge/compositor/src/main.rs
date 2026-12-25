@@ -182,13 +182,13 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .init();
-    let dir = std::env::current_exe()?.parent().unwrap().to_path_buf();
+    let exe_dir = std::env::current_exe()?.parent().unwrap().to_path_buf();
 
     let mut event_loop = EventLoop::<App>::try_new()?;
     let handle = event_loop.handle();
     let display = Display::<App>::new()?;
     stop_on_signals(event_loop.get_signal())?;
-    let exe = options.host.unwrap_or_else(|| dir.join("wlhost.exe"));
+    let exe = options.host.unwrap_or_else(|| exe_dir.join("wlhost.exe"));
     let exe = if options.wslg { host::copy_to_windows(&exe)? } else { exe };
     let (host, events) = host::Host::start(&exe, options.private_desktop)?;
     host.send(ToHost::Config { ime: options.ime, no_activate: options.test, test_hooks: options.test });
@@ -211,13 +211,19 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         }
     })?;
 
-    // /mnt/wslg is the tmpfs that both distros of the pair can see.
-    let handshake_dir = format!("/mnt/wslg/dwm-bridge-{}", std::process::id());
-    if options.shared_memory {
+    // /mnt/wslg is the tmpfs that both distros of the pair can see. Kept until the end,
+    // so that nothing stays behind if we leave before the arena is ready.
+    let handshake_dir = options
+        .shared_memory
+        .then(|| shm::HandshakeDir::create(format!("/mnt/wslg/dwm-bridge-{}", std::process::id())))
+        .transpose()
+        .inspect_err(|e| tracing::warn!("no shared memory, using the socket: {e}"))
+        .unwrap_or_default();
+    if let Some(dir) = &handshake_dir {
         // Until this finishes, pixels go through the socket.
         let (tx, rx) = channel();
-        let helper = dir.join("section-helper");
-        let dir = handshake_dir.clone();
+        let helper = exe_dir.join("section-helper");
+        let dir = dir.path().to_string();
         std::thread::spawn(move || tx.send(shm::Arena::create(&helper, &dir, options.wslg)));
         handle.insert_source(rx, |event, _, app| match event {
             Event::Msg(Ok(arena)) => {
@@ -293,8 +299,6 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     if let Some(mut x) = app.xwayland.take() {
         x.stop();
     }
-    // Only still there if we are leaving before the arena was ready.
-    let _ = std::fs::remove_dir_all(handshake_dir);
     if app.host_lost {
         return Err("the Windows side has exited".into());
     }
