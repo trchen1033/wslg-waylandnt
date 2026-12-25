@@ -1,0 +1,15 @@
+[package]
+name = "dwm-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bridge-proto = { path = "../proto" }
+libc = "0.2"
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+smithay = { version = "0.7.1", default-features = false, features = ["wayland_frontend"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x11rb = { version = "0.14", features = ["xkb"] }
+xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }

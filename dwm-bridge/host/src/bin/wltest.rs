@@ -1,0 +1,214 @@
+//! Test driver: inspects and pokes the bridge's own windows, and only those.
+//! Input is posted to the window, so the real mouse and keyboard stay free.
+#![cfg_attr(not(windows), allow(unused))]
+
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    win::main()
+}
+
+#[cfg(windows)]
+#[path = "../clipboard.rs"]
+mod clipboard;
+#[cfg(windows)]
+#[path = "../private_desktop.rs"]
+mod private_desktop;
+
+#[cfg(windows)]
+mod win {
+    use crate::{clipboard, private_desktop};
+    use std::{thread::sleep, time::Duration};
+    use windows::core::{w, BOOL};
+    use windows::Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::DataExchange::GetClipboardSequenceNumber,
+        Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    };
+
+    unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(h, &mut name) as usize;
+        // IsWindowVisible is always false in a window station without a display.
+        let visible = GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+        if String::from_utf16_lossy(&name[..n]).starts_with("WlBridge") && visible {
+            (*(out.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
+    }
+
+    pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        let private = args.first().is_some_and(|a| a == "--private");
+        if private {
+            private_desktop::enter()?;
+            args.remove(0);
+        }
+        match args.first().map(String::as_str) {
+            // Changes whenever anything is copied; reveals no contents.
+            Some("clipseq") => {
+                println!("{}", unsafe { GetClipboardSequenceNumber() });
+                return Ok(());
+            }
+            Some("copy" | "paste") if !private => return Err("needs --private".into()),
+            Some(cmd @ ("copy" | "paste")) => {
+                let owner = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0),
+                        0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None,
+                    )?
+                };
+                if cmd == "copy" {
+                    clipboard::write(owner, &args[1])?;
+                } else {
+                    print!("{}", clipboard::read_raw(owner)?);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let num = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+            let mut wins = Vec::<HWND>::new();
+            let _ = EnumWindows(Some(add), LPARAM(&raw mut wins as isize));
+            if args.is_empty() {
+                for (i, h) in wins.iter().enumerate() {
+                    let (mut w, mut c) = (RECT::default(), RECT::default());
+                    let _ = (GetWindowRect(*h, &mut w), GetClientRect(*h, &mut c));
+                    let mut title = [0u16; 200];
+                    let n = GetWindowTextW(*h, &mut title) as usize;
+                    println!(
+                        "{i}: {:?} at {},{} outer {}x{} client {}x{} dpi {} zoomed {} popup {}",
+                        String::from_utf16_lossy(&title[..n]),
+                        w.left,
+                        w.top,
+                        w.right - w.left,
+                        w.bottom - w.top,
+                        c.right,
+                        c.bottom,
+                        GetDpiForWindow(*h),
+                        IsZoomed(*h).as_bool(),
+                        GetWindowLongPtrW(*h, GWL_STYLE) as u32 & WS_POPUP.0 != 0,
+                    );
+                }
+                return Ok(());
+            }
+            let h = *wins.get(num(0) as usize).ok_or("no such window")?;
+            let post = |m, w: usize, l: isize| {
+                let _ = PostMessageW(Some(h), m, WPARAM(w), LPARAM(l));
+                sleep(Duration::from_millis(15));
+            };
+            let at = |x: i32, y: i32| ((y as u16 as isize) << 16) | x as u16 as isize;
+            let lparam = |vk: i32| {
+                let sc = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX);
+                // Navigation keys share scancodes with the numeric keypad.
+                let extended = sc & 0xff00 != 0 || (0x21..=0x2E).contains(&vk);
+                ((sc & 0xff) << 16 | (extended as u32) << 24 | 1) as isize
+            };
+            match args[1].as_str() {
+                "shot" => std::fs::write(&args[2], capture(h)?)?,
+                "focus" => post(WM_SETFOCUS, 0, 0),
+                "unfocus" => post(WM_KILLFOCUS, 0, 0),
+                "type" => {
+                    for c in args[2].chars() {
+                        let vk = VkKeyScanW(c as u16) as u32;
+                        let sc = MapVirtualKeyW(vk & 0xff, MAPVK_VK_TO_VSC) as isize;
+                        let shift = vk & 0x100 != 0;
+                        if shift {
+                            post(WM_KEYDOWN, VK_SHIFT.0 as usize, 0x2A << 16 | 1);
+                        }
+                        post(WM_KEYDOWN, (vk & 0xff) as usize, sc << 16 | 1);
+                        post(WM_KEYUP, (vk & 0xff) as usize, sc << 16 | 1 | 0xC000_0000);
+                        if shift {
+                            post(WM_KEYUP, VK_SHIFT.0 as usize, 0x2A << 16 | 1 | 0xC000_0000);
+                        }
+                    }
+                }
+                // The way voice typing and the emoji panel enter text.
+                "packet" => {
+                    for unit in args[2].encode_utf16() {
+                        // Not posted: TranslateMessage would add a character.
+                        SendMessageW(h, WM_KEYDOWN, Some(WPARAM(0xE7)), Some(LPARAM(1)));
+                        SendMessageW(h, WM_CHAR, Some(WPARAM(unit as usize)), Some(LPARAM(1)));
+                        sleep(Duration::from_millis(5));
+                    }
+                }
+                "enter" => {
+                    post(WM_KEYDOWN, 13, 0x1C << 16 | 1);
+                    post(WM_KEYUP, 13, 0x1C << 16 | 1 | 0xC000_0000);
+                }
+                "click" => {
+                    post(WM_MOUSEMOVE, 0, at(num(2), num(3)));
+                    post(WM_LBUTTONDOWN, 1, at(num(2), num(3)));
+                    sleep(Duration::from_millis(60));
+                    post(WM_LBUTTONUP, 0, at(num(2), num(3)));
+                }
+                // key VK: any key that produces no text
+                "key" => {
+                    let lp = lparam(num(2));
+                    post(WM_KEYDOWN, num(2) as usize, lp);
+                    post(WM_KEYUP, num(2) as usize, lp | 0xC000_0000);
+                }
+                // Only one half of a key press.
+                "down" => post(WM_KEYDOWN, num(2) as usize, lparam(num(2))),
+                "up" => post(WM_KEYUP, num(2) as usize, lparam(num(2)) | 0xC000_0000),
+                "wheel" => post(WM_MOUSEWHEEL, (num(2) as u16 as usize) << 16, 0),
+                "ime" => {
+                    let r = SendMessageW(h, WM_APP + 1, Some(WPARAM(num(2) as usize)), None);
+                    println!("ime hook returned {}", r.0);
+                }
+                "dpi" => {
+                    SendMessageW(h, WM_APP + 2, Some(WPARAM(num(2) as usize)), None);
+                }
+                "checkkeys" => post(WM_APP + 3, 0, 0),
+                "size" => SetWindowPos(h, None, 0, 0, num(2), num(3), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)?,
+                "max" => post(WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0),
+                "min" => post(WM_SYSCOMMAND, SC_MINIMIZE as usize, 0),
+                "restore" => post(WM_SYSCOMMAND, SC_RESTORE as usize, 0),
+                "close" => post(WM_CLOSE, 0, 0),
+                c => return Err(format!("unknown command {c}").into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The window as DWM renders it, frame included, as a BMP file.
+    unsafe fn capture(h: HWND) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r)?;
+        let (w, ht) = (r.right - r.left, r.bottom - r.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -ht,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        SelectObject(dc, bmp.into());
+        const RENDER_FULL_CONTENT: u32 = 2;
+        PrintWindow(h, dc, PRINT_WINDOW_FLAGS(RENDER_FULL_CONTENT)).ok()?;
+        let _ = GdiFlush();
+        let len = (w * ht * 4) as usize;
+        let mut out = b"BM".to_vec();
+        out.extend((54 + len as u32).to_le_bytes());
+        out.extend([0; 4]);
+        out.extend(54u32.to_le_bytes());
+        out.extend(std::slice::from_raw_parts((&raw const info.bmiHeader).cast::<u8>(), 40));
+        out.extend(std::slice::from_raw_parts(bits as *const u8, len));
+        ReleaseDC(None, screen);
+        Ok(out)
+    }
+}
