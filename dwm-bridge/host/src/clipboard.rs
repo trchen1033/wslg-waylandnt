@@ -1,12 +1,11 @@
-//! Text on the Windows clipboard, with Linux line endings on our side.
+//! Text and files on the Windows clipboard.
 
+use crate::data;
+use bridge_proto::Contents;
 use std::time::Duration;
 use windows::core::Result;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
-use windows::Win32::System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT};
-
-/// Longer texts are not transferred.
-const MAX_UNITS: usize = 16 << 20;
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::*;
 
 struct Open;
 impl Open {
@@ -31,49 +30,29 @@ impl Drop for Open {
 
 #[allow(dead_code)] // Not used by wltest.
 pub fn has_text() -> bool {
-    unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok()
+    unsafe { IsClipboardFormatAvailable(data::TEXT as u32) }.is_ok()
 }
 
 #[allow(dead_code)] // Not used by wltest.
-pub fn read(owner: HWND) -> Result<String> {
-    Ok(read_raw(owner)?.replace("\r\n", "\n"))
+pub fn has_files() -> bool {
+    unsafe { IsClipboardFormatAvailable(data::FILES as u32) }.is_ok()
 }
 
-pub fn read_raw(owner: HWND) -> Result<String> {
+pub fn read(owner: HWND) -> Result<Contents> {
     let _open = Open::new(owner)?;
-    unsafe {
-        let memory = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32)?.0);
-        let ptr = GlobalLock(memory) as *const u16;
-        if ptr.is_null() {
-            return Err(windows::core::Error::from_thread());
-        }
-        let units = std::slice::from_raw_parts(ptr, GlobalSize(memory) / 2);
-        let len = units.iter().position(|u| *u == 0).unwrap_or(units.len());
-        let text = if len <= MAX_UNITS { String::from_utf16_lossy(&units[..len]) } else { String::new() };
-        let _ = GlobalUnlock(memory);
-        Ok(text)
-    }
+    // SAFETY: the memory stays valid while the clipboard is open.
+    Ok(unsafe { data::decode(|format| Some(HGLOBAL(GetClipboardData(format as u32).ok()?.0))) })
 }
 
-pub fn write(owner: HWND, text: &str) -> Result<()> {
-    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+pub fn write(owner: HWND, contents: &Contents) -> Result<()> {
+    let all = data::encode(contents)?;
     let _open = Open::new(owner)?;
     unsafe {
         EmptyClipboard()?;
-        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2)?;
-        let ptr = GlobalLock(memory) as *mut u16;
-        if ptr.is_null() {
-            let _ = GlobalFree(Some(memory));
-            return Err(windows::core::Error::from_thread());
+        for (format, memory) in all {
+            SetClipboardData(format as u32, Some(HANDLE(memory.handle().0)))?;
+            memory.given_away();
         }
-        std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
-        let _ = GlobalUnlock(memory);
-        // On success the memory belongs to Windows.
-        if let Err(e) = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))) {
-            let _ = GlobalFree(Some(memory));
-            return Err(e);
-        }
-        Ok(())
     }
+    Ok(())
 }

@@ -22,6 +22,7 @@ use windows::Win32::System::{
     DataExchange::{AddClipboardFormatListener, GetClipboardOwner},
     Diagnostics::Debug,
     LibraryLoader::GetModuleHandleW,
+    Ole::OleInitialize,
     Registry::*,
 };
 use windows::Win32::UI::{
@@ -32,6 +33,8 @@ use windows::Win32::UI::{
     WindowsAndMessaging::*,
 };
 
+mod drag;
+
 type Error = Box<dyn std::error::Error>;
 
 const WM_INBOX: u32 = WM_APP;
@@ -41,6 +44,8 @@ const WM_TEST_IME: u32 = WM_APP + 1;
 const WM_TEST_DPI: u32 = WM_APP + 2;
 /// Test hook: compare held keys with the real keyboard from now on.
 const WM_TEST_CHECK_KEYS: u32 = WM_APP + 3;
+/// Test hook: a step of a drag, see `App::test_drag`.
+const WM_TEST_DRAG: u32 = WM_APP + 4;
 const TOPLEVEL_CLASS: PCWSTR = w!("WlBridgeToplevel");
 const POPUP_CLASS: PCWSTR = w!("WlBridgePopup");
 
@@ -93,6 +98,7 @@ struct App {
     test_hooks: Cell<bool>,
     last_vk_packet: Cell<bool>,
     monitors: RefCell<Vec<Monitor>>,
+    drag: drag::Drag,
 }
 
 thread_local!(static APP: OnceCell<&'static App> = const { OnceCell::new() });
@@ -112,6 +118,7 @@ pub fn run() -> Result<(), Error> {
     let sock = HvSocket::connect(vm_id, port.parse()?)?;
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+        OleInitialize(None)?;
         let instance = GetModuleHandleW(None)?.into();
         for class in [TOPLEVEL_CLASS, POPUP_CLASS] {
             RegisterClassExW(&WNDCLASSEXW {
@@ -224,13 +231,14 @@ pub fn run() -> Result<(), Error> {
             test_hooks: Default::default(),
             last_vk_packet: Default::default(),
             monitors: Default::default(),
+            drag: Default::default(),
         }));
         APP.with(|a| a.set(app).ok());
         app.send(ToCompositor::Hello { version: VERSION, token: token.trim().into() });
         app.send_monitors();
         app.send(keyboard::keymap());
         AddClipboardFormatListener(inbox_hwnd)?;
-        app.send(ToCompositor::ClipboardChanged { has_text: clipboard::has_text() });
+        app.send(clipboard_changed());
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -239,6 +247,10 @@ pub fn run() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn clipboard_changed() -> ToCompositor {
+    ToCompositor::ClipboardChanged { has_text: clipboard::has_text(), has_files: clipboard::has_files() }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -253,9 +265,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return LRESULT(0);
     }
     if msg == WM_CLIPBOARDUPDATE && hwnd == app.hub {
-        // Not for text that came from the compositor in the first place.
+        // Not for what came from the compositor in the first place.
         if GetClipboardOwner().ok() != Some(app.hub) {
-            app.send(ToCompositor::ClipboardChanged { has_text: clipboard::has_text() });
+            app.send(clipboard_changed());
         }
         return LRESULT(0);
     }
@@ -375,6 +387,7 @@ impl App {
                     if let Some(serial) = w.held.take() {
                         let _ = self.pacer.send((win, serial));
                     }
+                    drag::revoke(&w);
                     unsafe { DestroyWindow(w.hwnd)? };
                 }
             }
@@ -469,14 +482,16 @@ impl App {
                 self.text_input.set(field);
                 self.update_ime();
             }
-            ToHost::ClipboardWrite => clipboard::write(self.hub, &String::from_utf8_lossy(&payload))?,
+            ToHost::ClipboardWrite(contents) => clipboard::write(self.hub, &contents)?,
             ToHost::ClipboardRead { id } => {
-                let text = clipboard::read(self.hub);
+                let result = clipboard::read(self.hub);
                 // Always answer, or the paste would hang.
-                let reply = text.as_ref().map(String::clone).unwrap_or_default();
-                self.send(ToCompositor::ClipboardText { id, text: reply });
-                text?;
+                let contents = result.as_ref().cloned().unwrap_or_default();
+                self.send(ToCompositor::ClipboardContents { id, contents });
+                result?;
             }
+            ToHost::StartDrag { contents, image } => self.start_drag(&contents, image, &payload)?,
+            ToHost::DropFeedback { accepted } => self.drag.answer(accepted),
             // The reader thread has dealt with these.
             ToHost::Bell => {
                 // Tests should not make noise.
@@ -550,6 +565,9 @@ impl App {
             });
             self.wins.borrow_mut().insert(id, win.clone());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, id as isize);
+            if let Err(e) = APP.with(|a| drag::register(a.get().unwrap(), &win)) {
+                eprintln!("wlhost: cannot drop on this window: {e}");
+            }
             if win.toplevel {
                 self.configure(&win);
             }
@@ -981,7 +999,9 @@ impl App {
             }
             WM_MOUSELEAVE => {
                 self.pointer_inside.set(false);
-                self.send(ToCompositor::PointerLeave);
+                if !self.drag.is_own() {
+                    self.send(ToCompositor::PointerLeave);
+                }
                 return DONE;
             }
             WM_LBUTTONDOWN => return self.button(w, 0x110, true, lp),
@@ -1014,6 +1034,11 @@ impl App {
                 return Some(LRESULT(ok as isize));
             }
             WM_TEST_CHECK_KEYS if self.test_hooks.get() => self.check_keys.set(true),
+            WM_TEST_DRAG if self.test_hooks.get() => {
+                let app = APP.with(|a| *a.get().unwrap());
+                let result = app.test_drag(w, wp.0, lo(lp.0), hi(lp.0));
+                return Some(LRESULT(result.inspect_err(|e| eprintln!("wlhost: {e}")).unwrap_or(false) as isize));
+            }
             WM_TEST_DPI if self.test_hooks.get() => {
                 let mut r = RECT::default();
                 let _ = unsafe { GetWindowRect(hwnd, &mut r) };

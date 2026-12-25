@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, host::Host, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -30,7 +30,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, GlobalId, ObjectId},
             protocol::{
-                wl_buffer::WlBuffer, wl_callback::WlCallback, wl_output::WlOutput, wl_seat::WlSeat,
+                wl_buffer::WlBuffer, wl_data_device_manager::DndAction, wl_callback::WlCallback, wl_output::WlOutput, wl_seat::WlSeat,
                 wl_surface::WlSurface,
             },
             Client, DisplayHandle, Resource, WEnum,
@@ -48,8 +48,7 @@ use smithay::{
         output::{OutputHandler, OutputManagerState},
         selection::{
             data_device::{
-                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
-                ServerDndGrabHandler,
+                default_action_chooser, set_data_device_focus, DataDeviceHandler, DataDeviceState,
             },
             primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState},
             SelectionHandler, SelectionSource, SelectionTarget,
@@ -73,6 +72,7 @@ use smithay::{
 use std::{
     collections::{HashMap, VecDeque},
     os::fd::OwnedFd,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -138,6 +138,8 @@ pub struct App {
     kde: KdeDecorationState,
     pub text_inputs: TextInputs,
     pub clipboard: Clipboard,
+    pub drag: Drag,
+    pub distro: Arc<Distro>,
     primary: PrimarySelectionState,
     activation: XdgActivationState,
     pub xwayland: Option<Xwayland>,
@@ -170,6 +172,7 @@ pub struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         dh: DisplayHandle,
         host: Host,
@@ -177,6 +180,8 @@ impl App {
         signal: LoopSignal,
         force_native: bool,
         clipboard: Clipboard,
+        drag: Drag,
+        distro: Arc<Distro>,
     ) -> Self {
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(&dh, "windows");
@@ -212,6 +217,8 @@ impl App {
             start: Instant::now(),
             force_native,
             clipboard,
+            drag,
+            distro,
             windows: Default::default(),
             by_surface: Default::default(),
             next_id: 1,
@@ -323,9 +330,9 @@ impl App {
     // ---- Events from Windows ----
 
     pub fn host_event(&mut self, m: ToCompositor) {
-        use ToCompositor::{AudioDevice, AudioRecorded, AudioTiming, ClipboardText};
-        // Private, or far too much.
-        if !matches!(m, ClipboardText { .. } | AudioRecorded { .. } | AudioTiming { .. } | AudioDevice { .. }) {
+        use ToCompositor::{AudioDevice, AudioRecorded, AudioTiming};
+        // Far too much.
+        if !matches!(m, AudioRecorded { .. } | AudioTiming { .. } | AudioDevice { .. }) {
             tracing::trace!(?m, "from host");
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -363,18 +370,17 @@ impl App {
             }
             ToCompositor::DismissPopups => self.dismiss_popups(),
             ToCompositor::PointerMotion { win, x, y } => {
-                let Some(w) = self.windows.get(&win) else { return };
-                let at = (x + w.crop.x as f64, y + w.crop.y as f64);
-                let under = scene::surface_at(w.surface(), at)
-                    .map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
-                self.pointer = (win, (at.0 as i32, at.1 as i32));
-                let event = MotionEvent { location: at.into(), serial, time };
-                pointer.motion(self, under, &event);
+                self.pointer_motion(win, (x, y));
+            }
+            ToCompositor::PointerLeave => self.pointer_leave(),
+            ToCompositor::DragEnter { win, x, y, contents } => self.windows_drag_enter(win, (x, y), contents),
+            ToCompositor::DragLeave => {
+                self.pointer_leave();
+                pointer.unset_grab(self, serial, time);
                 pointer.frame(self);
             }
-            ToCompositor::PointerLeave => {
-                let event = MotionEvent { location: pointer.current_location(), serial, time };
-                pointer.motion(self, None, &event);
+            ToCompositor::DragDrop => {
+                pointer.unset_grab(self, serial, time);
                 pointer.frame(self);
             }
             ToCompositor::PointerButton { code, pressed } => {
@@ -433,8 +439,10 @@ impl App {
                     self.type_text(&text);
                 }
             }
-            ToCompositor::ClipboardChanged { has_text } => self.windows_clipboard_changed(has_text),
-            ToCompositor::ClipboardText { id, text } => self.windows_text(id, text),
+            ToCompositor::ClipboardChanged { has_text, has_files } => {
+                self.windows_clipboard_changed(has_text, has_files)
+            }
+            ToCompositor::ClipboardContents { id, contents } => self.windows_contents(id, contents),
             ToCompositor::AudioDevice { id, open } => {
                 if let Some(audio) = &self.audio {
                     let _ = audio.send(audio::Event::Device { id, open });
@@ -451,6 +459,26 @@ impl App {
                 }
             }
         }
+    }
+
+    pub fn pointer_motion(&mut self, win: WinId, (x, y): (f64, f64)) {
+        let Some(w) = self.windows.get(&win) else { return };
+        let at = (x + w.crop.x as f64, y + w.crop.y as f64);
+        let under =
+            scene::surface_at(w.surface(), at).map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
+        self.pointer = (win, (at.0 as i32, at.1 as i32));
+        let event = MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time: self.now() };
+        let pointer = self.seat.get_pointer().unwrap();
+        pointer.motion(self, under, &event);
+        pointer.frame(self);
+    }
+
+    fn pointer_leave(&mut self) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let location = pointer.current_location();
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.now() };
+        pointer.motion(self, None, &event);
+        pointer.frame(self);
     }
 
     fn update_outputs(&mut self, monitors: Vec<Monitor>) {
@@ -840,6 +868,7 @@ impl CompositorHandler for App {
         if self.cursor_surface.as_ref() == Some(surface) {
             self.update_cursor_surface();
         }
+        self.drag_icon_committed(surface);
         self.finish_loose_callbacks(surface);
     }
     fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
@@ -1056,13 +1085,18 @@ impl SelectionHandler for App {
             self.client_copied(source, focus.and_then(|s| s.client()));
         }
     }
-    fn send_selection(&mut self, _: SelectionTarget, _: String, fd: OwnedFd, seat: Seat<Self>, _: &()) {
-        self.paste_from_windows(fd, seat);
+    fn send_selection(&mut self, _: SelectionTarget, mime: String, fd: OwnedFd, seat: Seat<Self>, _: &()) {
+        self.paste_from_windows(mime, fd, seat);
     }
 }
 impl DataDeviceHandler for App {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device
+    }
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        let chosen = default_action_chooser(available, preferred);
+        self.drag_action(chosen);
+        chosen
     }
 }
 /// Select to copy, middle click to paste. Windows has no equivalent.
@@ -1082,8 +1116,6 @@ impl XdgActivationHandler for App {
         }
     }
 }
-impl ClientDndGrabHandler for App {}
-impl ServerDndGrabHandler for App {}
 impl OutputHandler for App {}
 impl FractionalScaleHandler for App {
     fn new_fractional_scale(&mut self, surface: WlSurface) {

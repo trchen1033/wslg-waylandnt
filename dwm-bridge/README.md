@@ -20,7 +20,8 @@ DWM                      blends, scales, draws title bars, shadows and snap layo
 out/dwm-bridge foot              # run one application
 out/dwm-bridge                   # or keep it running and set WAYLAND_DISPLAY
 ./test.sh                        # end-to-end test, needs foot; X11 part needs
-                                 # xwayland-satellite, xterm, xclip and xprop
+                                 # xwayland-satellite, xterm, xclip and xprop,
+                                 # drag and drop needs dragon-drop
 ```
 
 Used like this, it runs as a normal user on both sides, next to an installed WSLg.
@@ -63,10 +64,26 @@ password fields never see the input method.
 **Keyboard layout.** The active Windows layout is read key by key and converted
 to an xkb keymap, including dead keys and AltGr.
 
-**Clipboard.** Text only, both ways, up to 16 million UTF-16 units (32 MB of
-UTF-8 from Linux). Linux applications are told that Windows has text, but it is
-fetched only when one of them pastes. Text copied on Linux is handed to Windows
-at once, so it outlives the application. Line endings are converted.
+**Clipboard.** Text and files, both ways. Text may have up to 16 million UTF-16
+units (32 MB of UTF-8 from Linux). Linux applications are told what Windows has,
+but it is fetched only when one of them pastes. What is copied on Linux is handed
+to Windows at once, so it outlives the application. Line endings are converted.
+
+**Drag and drop.** Text and files, both ways, and anything between two Linux
+applications. Windows runs every drag (OLE), so it looks and works the same
+everywhere; the compositor passes on what happens above its windows.
+- Between Windows and Linux, things are only ever copied, even if they were cut or
+  the application asks for a move. A mistake there could delete the original.
+- A Linux application has half a second to provide the data when a drag starts.
+  Otherwise it can only be dropped on Linux applications.
+- Windows does not let ordinary programs drop on those that run as administrator.
+- X11 applications can only drag among themselves, as xwayland-satellite does not
+  connect them to Wayland's drag and drop.
+
+**File names** are translated: `C:\x` is `/mnt/c/x` (or wherever `wsl.conf` mounts
+the drives), and `/home/x` is `\\wsl.localhost\<distro>\home\x`. Files on network
+shares and in other distros are left out, because Linux cannot reach them, as are
+those that exist only inside an application, such as mail attachments.
 
 **X11 applications.** They need
 [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) in `PATH`
@@ -149,8 +166,8 @@ needs another kind of pixel source; the rest stays the same.
 
 ## Not implemented
 
-- Images, HTML and files on the clipboard, and drag and drop, between Windows and
-  Linux (these stay among Linux applications)
+- Images and HTML on the clipboard and in drags between Windows and Linux (these
+  stay among Linux applications)
 - Start menu entries and window icons
 - Touch, pen and pointer lock
 - Rotated buffers (`wl_surface.set_buffer_transform`)

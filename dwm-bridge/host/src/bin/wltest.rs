@@ -14,12 +14,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[path = "../clipboard.rs"]
 mod clipboard;
 #[cfg(windows)]
+#[path = "../data.rs"]
+mod data;
+#[cfg(windows)]
 #[path = "../private_desktop.rs"]
 mod private_desktop;
 
 #[cfg(windows)]
 mod win {
     use crate::{clipboard, private_desktop};
+    use bridge_proto::Contents;
     use std::{thread::sleep, time::Duration};
     use windows::core::{w, BOOL};
     use windows::Win32::{
@@ -54,18 +58,20 @@ mod win {
                 println!("{}", unsafe { GetClipboardSequenceNumber() });
                 return Ok(());
             }
-            Some("copy" | "paste") if !private => return Err("needs --private".into()),
-            Some(cmd @ ("copy" | "paste")) => {
+            Some("copy" | "copyfiles" | "paste" | "pastefiles") if !private => return Err("needs --private".into()),
+            Some(cmd @ ("copy" | "copyfiles" | "paste" | "pastefiles")) => {
                 let owner = unsafe {
                     CreateWindowExW(
                         WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0),
                         0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None,
                     )?
                 };
-                if cmd == "copy" {
-                    clipboard::write(owner, &args[1])?;
-                } else {
-                    print!("{}", clipboard::read_raw(owner)?);
+                match cmd {
+                    "copy" => clipboard::write(owner, &Contents { text: Some(args[1].clone()), files: vec![] })?,
+                    "copyfiles" => clipboard::write(owner, &Contents { text: None, files: args[1..].to_vec() })?,
+                    // As it is, with Windows line endings.
+                    "paste" => print!("{}", clipboard::read(owner)?.text.unwrap_or_default().replace('\n', "\r\n")),
+                    _ => print!("{}", clipboard::read(owner)?.files.join("\n")),
                 }
                 return Ok(());
             }
@@ -147,6 +153,21 @@ mod win {
                     post(WM_LBUTTONDOWN, 1, at(num(2), num(3)));
                     sleep(Duration::from_millis(60));
                     post(WM_LBUTTONUP, 0, at(num(2), num(3)));
+                }
+                // Holds the button and moves, which makes applications start a drag.
+                "pull" => {
+                    post(WM_MOUSEMOVE, 0, at(num(2), num(3)));
+                    post(WM_LBUTTONDOWN, 1, at(num(2), num(3)));
+                    for i in 1..20 {
+                        post(WM_MOUSEMOVE, 1, at(num(2) + 3 * i, num(3) + i));
+                    }
+                }
+                // enter, over, leave, drop X Y: as if Windows reported a drag. From
+                // Windows applications, it carries what is on the clipboard.
+                cmd @ ("enter-drag" | "over" | "leave" | "drop") => {
+                    let step = ["enter-drag", "over", "leave", "drop"].iter().position(|c| *c == cmd).unwrap();
+                    let r = SendMessageW(h, WM_APP + 4, Some(WPARAM(step)), Some(LPARAM(at(num(2), num(3)))));
+                    println!("{}", if r.0 == 1 { "accepted" } else { "refused" });
                 }
                 // key VK: any key that produces no text
                 "key" => {

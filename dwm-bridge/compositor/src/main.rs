@@ -3,8 +3,10 @@
 
 mod audio;
 mod clipboard;
+mod drag;
 mod host;
 mod keymap;
+mod paths;
 mod scene;
 mod shm;
 mod state;
@@ -194,12 +196,27 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     host.send(ToHost::Config { ime: options.ime, no_activate: options.test, test_hooks: options.test });
     let audio = options.wslg.then(|| audio::start(&host));
     let (clipboard, copies) = clipboard::Clipboard::new();
-    let mut app =
-        App::new(display.handle(), host, handle.clone(), event_loop.get_signal(), options.force_native, clipboard);
+    let (drag, drags) = drag::Drag::new();
+    let distro = paths::Distro::new(if options.wslg { "/mnt/wslg/distro" } else { "/" });
+    let mut app = App::new(
+        display.handle(),
+        host,
+        handle.clone(),
+        event_loop.get_signal(),
+        options.force_native,
+        clipboard,
+        drag,
+        distro.into(),
+    );
     app.audio = audio;
     handle.insert_source(copies, |event, _, app| {
-        if let Event::Msg((generation, text)) = event {
-            app.text_copied(generation, text);
+        if let Event::Msg((generation, contents)) = event {
+            app.contents_copied(generation, contents);
+        }
+    })?;
+    handle.insert_source(drags, |event, _, app| {
+        if let Event::Msg((generation, contents)) = event {
+            app.drag_ready(generation, contents);
         }
     })?;
 

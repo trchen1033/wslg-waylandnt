@@ -7,6 +7,8 @@ mod audio;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
+mod data;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod ime;

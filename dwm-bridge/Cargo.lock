@@ -1547,6 +1547,7 @@ version = "0.0.0"
 dependencies = [
  "bridge-proto",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

@@ -6,6 +6,8 @@ set -uo pipefail
 cd "$(dirname "$0")"
 t=out/wltest.exe
 all=$(mktemp -d)
+# Where this distro mounts the Windows drives.
+drives=$(wslpath -u 'C:\'); drives=${drives%/c*}
 trap 'rm -rf "$all"' EXIT
 
 check() { # name, actual, expected
@@ -149,11 +151,15 @@ xprop -root RESOURCE_MANAGER > dpi
 timeout 5 xclip -o -selection clipboard > pasted
 printf 'from X11\nžluťoučký 🐎' | xclip -i -selection clipboard
 touch copied-on-linux
+wait_for files-on-windows
+timeout 5 xclip -o -selection clipboard -t text/uri-list > pasted-files
+printf 'file:///etc/a%%20b\r\nfile://%s/c/x\r\n' "$2" | xclip -i -selection clipboard -t text/uri-list
+touch files-on-linux
 wait_for crash
 pkill -P $PPID -f xwayland-satellite; wait; sleep 0.5; touch crashed
 xterm -e sh -c 'touch again; sleep 10'
 EOS
-RUST_LOG=dwm_bridge=trace timeout 40 out/dwm-bridge --test --private-desktop bash "$tmp/run.sh" "$tmp" \
+RUST_LOG=dwm_bridge=trace timeout 40 out/dwm-bridge --test --private-desktop bash "$tmp/run.sh" "$tmp" "$drives" \
     > "$tmp/log" 2>&1 &
 await idle
 check "Xwayland waits until needed" "$(cat "$tmp/early")" ""
@@ -166,16 +172,65 @@ touch "$tmp/copied-on-windows"; await copied-on-linux; sleep 0.5
 check "X11 DPI" "$(grep -o '[0-9]*\\n' "$tmp/dpi")" "$($p | sed -n '1s/.* dpi \([0-9]*\).*/\1/p')\\n"
 check "X11 paste from Windows" "$(cat "$tmp/pasted")" $'from Windows\n日本語 🐎'
 check "X11 copy to Windows" "$($p paste)" $'from X11\r\nžluťoučký 🐎'
+$p copyfiles 'C:\a b\ž.txt' '\\server\share\x'; sleep 0.3
+touch "$tmp/files-on-windows"; await files-on-linux; sleep 0.5
+check "paste files from Windows" "$(cat "$tmp/pasted-files")" "file://$drives/c/a%20b/%C5%BE.txt"$'\r'
+check "copy files to Windows" "$($p pastefiles)" "\\\\wsl.localhost\\$WSL_DISTRO_NAME\\etc\\a b"$'\nC:\\x'
 touch "$tmp/crash"; await crashed; await again
 check "Xwayland restarts" "$(grep -c 'started xwayland-satellite' "$tmp/log")" 2
 pkill -TERM -f "dwm-bridge --test --private-desktop bash $tmp/run.sh"; wait
+}
+
+# Drag and drop, in the same place. The mouse stays free, so OLE's part is played
+# by wltest: it calls our drop target, and finds on the clipboard what a Linux
+# application drags. dragon-drop is a small GTK program for either end of a drag.
+drag() {
+tmp=$all/drag; mkdir "$tmp"
+p="$t --private"
+command -v dragon-drop > /dev/null || { echo "skip  drag and drop: dragon-drop is not in PATH"; return; }
+echo x > "$tmp/a b.txt"; echo x > "$tmp/c:d.txt"
+cat > "$tmp/run.sh" <<'EOS'
+cd "$1"
+wait_for() { while [ ! -e "$1" ]; do sleep 0.05; done; }
+dragon-drop -a "$1/a b.txt" "$1/c:d.txt" > /dev/null 2>&1 &
+wait_for source-done; dragon-drop -t -p >> dropped 2>&1 &
+wait_for target-done; kill %1 %2; foot sh -c 'cat > typed'
+EOS
+windows() { for _ in $(seq 60); do [ "$($p | grep -c client)" = "$1" ] && break; sleep 0.1; done; sleep 0.6; }
+RUST_LOG=dwm_bridge=trace timeout 40 out/dwm-bridge --test --private-desktop --no-xwayland \
+    bash "$tmp/run.sh" "$tmp" > "$tmp/log" 2>&1 &
+unc="\\\\wsl.localhost\\$WSL_DISTRO_NAME"
+windows 1
+$p 0 pull 40 40; sleep 0.8
+check "drag files to Windows" "$($p pastefiles)" \
+    "$(printf '%s\n' "$tmp/a b.txt" "$tmp/c"$'\uf03a'"d.txt" | tr / '\\' | while IFS= read -r f; do printf '%s\n' "$unc$f"; done)"
+check "drag has a picture" "$(grep -c 'StartDrag.*image: Some' "$tmp/log")" 1
+touch "$tmp/source-done"; windows 2
+# The new window is the upper one.
+check "drag between Linux applications" "$($p 0 enter-drag 40 40; $p 0 drop 50 50)" $'accepted\naccepted'
+sleep 0.4
+check "files arrive" "$(cat "$tmp/dropped")" "$tmp/a b.txt"$'\n'"$tmp/c:d.txt"
+$p copyfiles 'C:\Windows\win.ini' "$unc\\etc\\100% ž" '\\server\share\x'; : > "$tmp/dropped"
+check "drag can leave" "$($p 0 enter-drag 40 40; $p 0 leave)" $'accepted\nrefused'
+check "drag files from Windows" "$($p 0 enter-drag 40 40; $p 0 drop 50 50)" $'accepted\naccepted'
+sleep 0.4
+check "files from Windows arrive" "$(cat "$tmp/dropped")" "$drives/c/Windows/win.ini"$'\n/etc/100% ž'
+$p copyfiles '\\server\share\x'
+check "unreachable files are refused" "$($p 0 enter-drag 40 40; $p 0 leave)" $'refused\nrefused'
+touch "$tmp/target-done"; windows 1; $p 0 focus
+$p copy $'from Windows\r\n日本語 🐎'
+check "drag text from Windows" "$($p 0 enter-drag 80 80; $p 0 drop 80 80)" $'accepted\naccepted'
+sleep 0.3; $p 0 enter; sleep 0.3
+check "text arrives" "$(cat "$tmp/typed")" $'from Windows\n日本語 🐎'
+check "drag contents stay out of the log" "$(grep -c '日本語\|win.ini\|a b.txt' "$tmp/log")" 0
+$p 0 close; wait
 }
 
 # The two groups do not see each other's windows.
 x_files() { ls -A /tmp/.X11-unix /tmp/.X*-lock 2>/dev/null | tr '\n' ' '; }
 x_before=$(x_files)
 (visible_windows) > "$all/1" 2>&1 &
-(clipboard; x11) > "$all/2" 2>&1 &
+(clipboard; x11; drag) > "$all/2" 2>&1 &
 wait
 { cat "$all/1" "$all/2"
 check "no leftovers" "$(ls -d /mnt/wslg/dwm-bridge-* 2>/dev/null | wc -l)" 0

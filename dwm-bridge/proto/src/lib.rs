@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 const MAX_HEADER: usize = 128 << 20; // Clipboard text is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -58,6 +58,28 @@ pub enum ImeMode {
     Inline,
 }
 
+/// What can be copied or dragged from one side to the other.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+pub struct Contents {
+    /// With Linux line endings.
+    pub text: Option<String>,
+    /// Windows paths. The compositor alone knows how to translate them.
+    pub files: Vec<String>,
+}
+
+impl Contents {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.files.is_empty()
+    }
+}
+
+/// Messages end up in logs, where this has no place.
+impl std::fmt::Debug for Contents {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Contents {{ text: {}, files: {} }}", self.text.is_some(), self.files.len())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum ToHost {
     Config { ime: ImeMode, no_activate: bool, test_hooks: bool },
@@ -101,10 +123,16 @@ pub enum ToHost {
     /// Text cursor rectangle of the focused text field, relative to the root
     /// surface of its window. None disables the IME.
     TextInput(Option<TextField>),
-    /// Puts text (UTF-8, in the payload) on the Windows clipboard.
-    ClipboardWrite,
-    /// Answered by `ToCompositor::ClipboardText`.
+    ClipboardWrite(Contents),
+    /// Answered by `ToCompositor::ClipboardContents`.
     ClipboardRead { id: u32 },
+    /// An application drags something, with the mouse button held. From here on
+    /// Windows is in charge. While the pointer is over our windows it is reported
+    /// as usual, and the button is released when the drag has ended. The image is
+    /// in the payload, if there is one: its size, and the position of the pointer in it.
+    StartDrag { contents: Contents, image: Option<((i32, i32), (i32, i32))> },
+    /// Whether the application under the pointer would take what is being dragged.
+    DropFeedback { accepted: bool },
     /// An application is going to play sound. Windows shows the name in its mixer.
     AudioOpen { id: u32, name: String },
     /// Sound in the payload: 32 bit float, 48 kHz, stereo.
@@ -191,8 +219,13 @@ pub enum ToCompositor {
     ImePreedit { text: String, cursor: i32 },
     ImeCommit { text: String },
     /// Something was copied on Windows. The contents are only sent on request.
-    ClipboardChanged { has_text: bool },
-    ClipboardText { id: u32, text: String },
+    ClipboardChanged { has_text: bool, has_files: bool },
+    ClipboardContents { id: u32, contents: Contents },
+    /// Something from another Windows application is dragged into a window.
+    /// Followed by `PointerMotion`, and then `DragLeave` or `DragDrop`.
+    DragEnter { win: WinId, x: f64, y: f64, contents: Contents },
+    DragLeave,
+    DragDrop,
     /// Whether a device is open for the application. It is opened when there is
     /// sound, which takes a while, and closed after some silence.
     AudioDevice { id: u32, open: bool },
