@@ -1,5 +1,5 @@
 {
-  description = "WSLg system distro";
+  description = "wslg-waylandnt, a system distro for WSLg on top of DWM";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

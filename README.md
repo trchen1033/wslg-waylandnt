@@ -1,11 +1,46 @@
-# WSLg on DWM
+# wslg-waylandnt
 
-A replacement for the system distro of [WSLg](https://github.com/microsoft/wslg),
-which runs graphical Linux applications on Windows. Weston and RDP are gone: each
-Linux window is an ordinary Windows window, and DWM, the Windows compositor, does all
-the drawing.
+*Wayland't: the Wayland compositor that won't.*
+
+A drop-in replacement for [WSLg](https://github.com/microsoft/wslg), which runs
+graphical Linux applications on Windows, with better native integration. It is a
+system distro that you point WSL to; your own distributions stay as they are.
 
 This is an independent project, not made or supported by Microsoft.
+
+## Why
+
+WSLg runs a complete Linux desktop compositor, Weston, and shows its windows on Windows
+through a remote desktop connection. But both ends are on the same computer, and Windows
+already has a compositor. Here, each Linux window is an ordinary Windows window instead,
+which makes these possible:
+
+- **Low-overhead compositing.** Only the parts of a window that changed are copied, by
+  way of memory that Linux and Windows share. There is no remote desktop protocol and
+  no second compositor in between: DWM, the one of Windows, does all the drawing.
+- **Native window decoration.** Windows draws the title bars, borders and shadows, with
+  snapping and rounded corners. Applications that draw their own title bar keep it.
+- **High DPI out of the box.** Each window follows the scale of its monitor, including
+  fractional scales, with nothing to configure. Wayland applications that support this
+  are sharp at any scale.
+- **Input methods.** The ones of Windows work in Wayland and X11 applications, with the
+  composition shown at the text cursor.
+- **Native audio mixing.** Each application that plays sound has its own name and volume
+  in the Windows volume mixer.
+
+### What is missing
+
+- Start menu entries and window icons
+- Images, files, and drag and drop between Windows and Linux; the clipboard is text only
+- Touch, pen and pointer lock, which many games need
+- Rendering straight into memory shared with Windows. OpenGL uses the GPU, but finished
+  frames are copied, as in WSLg
+
+X11 applications need `XMODIFIERS=@im=dwm-bridge` set in your distribution to show the
+composition at the text cursor. The [README of dwm-bridge](dwm-bridge/README.md) has the
+details, and measurements.
+
+## Layout
 
 | Folder | |
 |---|---|
@@ -13,8 +48,6 @@ This is an independent project, not made or supported by Microsoft.
 | `WSLGd` | Started by WSL. Prepares `/mnt/wslg`, and keeps the compositor and PipeWire running |
 | `config` | Settings of WSL, PipeWire and WirePlumber |
 | `nix` | Builds the disk image |
-
-Linux applications are not added to the Start menu.
 
 ## Build
 
