@@ -148,6 +148,7 @@ mod win {
                     post(WM_KEYDOWN, 13, 0x1C << 16 | 1);
                     post(WM_KEYUP, 13, 0x1C << 16 | 1 | 0xC000_0000);
                 }
+                "move" => post(WM_MOUSEMOVE, 0, at(num(2), num(3))),
                 "click" => {
                     post(WM_MOUSEMOVE, 0, at(num(2), num(3)));
                     post(WM_LBUTTONDOWN, 1, at(num(2), num(3)));

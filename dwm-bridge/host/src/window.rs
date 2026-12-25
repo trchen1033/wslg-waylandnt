@@ -993,7 +993,11 @@ impl App {
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
-                let _ = unsafe { TrackMouseEvent(&mut track) };
+                // In tests the real pointer is elsewhere, so Windows would report
+                // that it left right after every move.
+                if !self.test_hooks.get() {
+                    let _ = unsafe { TrackMouseEvent(&mut track) };
+                }
                 self.motion(w, lp);
                 return DONE;
             }

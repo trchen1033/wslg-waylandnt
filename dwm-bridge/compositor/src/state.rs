@@ -461,11 +461,23 @@ impl App {
         }
     }
 
-    pub fn pointer_motion(&mut self, win: WinId, (x, y): (f64, f64)) {
-        let Some(w) = self.windows.get(&win) else { return };
-        let at = (x + w.crop.x as f64, y + w.crop.y as f64);
-        let under =
-            scene::surface_at(w.surface(), at).map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
+    pub fn pointer_motion(&mut self, win: WinId, (mut x, mut y): (f64, f64)) {
+        let Some(mut w) = self.windows.get(&win) else { return };
+        let at = |w: &Window, x, y| (x + w.crop.x as f64, y + w.crop.y as f64);
+        let mut under = scene::surface_at(w.surface(), at(w, x, y));
+        // The shadow around a popup takes no input; what is below it does.
+        let (mut below, mut bx, mut by) = (w, x, y);
+        while let (None, Role::Popup { .. }) = (&under, &below.role) {
+            (bx, by) = (bx + below.origin.0 as f64, by + below.origin.1 as f64);
+            let Some(parent) = self.parent_of(below).and_then(|p| self.windows.get(&p)) else { break };
+            below = parent;
+            under = scene::surface_at(below.surface(), at(below, bx, by));
+        }
+        if under.is_some() {
+            (w, x, y) = (below, bx, by);
+        }
+        let (win, at) = (w.id, at(w, x, y));
+        let under = under.map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
         self.pointer = (win, (at.0 as i32, at.1 as i32));
         let event = MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time: self.now() };
         let pointer = self.seat.get_pointer().unwrap();
@@ -862,7 +874,13 @@ impl CompositorHandler for App {
             return; // Takes effect with the parent's commit.
         }
         if let Some(id) = self.window_of(surface) {
-            return self.commit_window(id);
+            self.commit_window(id);
+            // GTK may ask for a callback before the first contents, and draw
+            // nothing until it comes. `Presented` cannot trigger that one.
+            if self.windows.get(&id).is_some_and(|w| !scene::has_content(w.surface())) {
+                self.finish_loose_callbacks(surface);
+            }
+            return;
         }
         scene::take_buffers(surface);
         if self.cursor_surface.as_ref() == Some(surface) {
