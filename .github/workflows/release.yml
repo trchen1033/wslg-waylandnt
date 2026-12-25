@@ -50,14 +50,13 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix build --print-build-logs
-      - name: Pack the image and its source code
+      - name: Pack the image
         run: |
           name=wslg-waylandnt-${GITHUB_REF_NAME#v}-$ARCH
           mkdir assets
           # Files from the Nix store are read-only, which would stay so on Windows.
           install -m644 result "system_$ARCH.vhd"
           zip -9 "assets/$name.zip" "system_$ARCH.vhd" LICENSE
-          nix/sources.sh "assets/$name-sources.tar.zst"
           cd assets
           sha256sum -- * | tee "$name.sha256"
           ls -l

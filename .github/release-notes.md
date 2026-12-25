@@ -13,5 +13,5 @@ line and run `wsl --shutdown` again.
 
 **The x64 image is untested.** It is built the same way, but nobody has booted it yet.
 
-You don't need the `sources` files to use this. They have the source code of the programs
-in the image, as the licenses of many of them ask for.
+The programs of others in the image are built from the sources and patches that `flake.lock`
+and `nix` name.

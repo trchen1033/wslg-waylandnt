@@ -87,8 +87,7 @@ distro.
 GitHub builds each push to `main`. For a release, set the version in `WSLGd/Cargo.toml` and
 `dwm-bridge/Cargo.toml`, run `cargo update --workspace` in both folders, run
 `dwm-bridge/test.sh`, and push a tag such as `v0.0.0`. That makes a draft with a zip file
-for each architecture, and the source code of all that is in the image. Boot the image
-before publishing it.
+for each architecture. Boot the image before publishing it.
 
 ## License and acknowledgements
 
