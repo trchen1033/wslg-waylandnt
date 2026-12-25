@@ -1,0 +1,35 @@
+--- a/src/gallium/targets/dril/dril_target.c
++++ b/src/gallium/targets/dril/dril_target.c
+@@ -504,7 +504,7 @@
+       if (fd != -1)
+          return NULL;
+       // otherwise set configs to point to our config list
+-      configs = calloc(ARRAY_SIZE(drilConfigs) * 2 + 1, sizeof(void *));
++      configs = calloc(ARRAY_SIZE(drilConfigs) * 2 * 5 + 1, sizeof(void *));
+       int c = 0;
+       for (int i = 0; i < ARRAY_SIZE(drilConfigs); i++) {
+          /* If GBM init was successful, we'd be checking against a list
+@@ -515,6 +515,7 @@
+          if (filter_rgba(drilConfigs[i].color_format))
+             continue;
+ 
++         int first = c;
+          /* create normal config */
+          configs[c++] = mem_dup(&drilConfigs[i], sizeof(drilConfigs[i]));
+ 
+@@ -522,6 +523,15 @@
+          configs[c] = mem_dup(&drilConfigs[i], sizeof(drilConfigs[i]));
+          struct gl_config *cfg = (void*)configs[c++];
+          cfg->doubleBufferMode = 1;
++
++         /* and both with multisampling */
++         for (int samples = 2; samples <= 16; samples *= 2) {
++            for (int j = 0; j < 2; j++) {
++               configs[c] = mem_dup(configs[first + j], sizeof(drilConfigs[i]));
++               cfg = (void*)configs[c++];
++               cfg->samples = samples;
++            }
++         }
+       }
+    }
+ 
