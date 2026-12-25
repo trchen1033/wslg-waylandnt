@@ -61,7 +61,7 @@ nix --extra-experimental-features 'nix-command flakes' build
 `git add` new ones first. Other outputs are `.#system-distro` (the same as a tar
 archive), `.#wslgd` and `.#dwm-bridge`.
 
-x86_64 has not been tested yet.
+The image for x86_64 has not been tested yet.
 
 Almost half of the image is Docker, for WSL containers (`wslc`). Those always use the
 `system.vhd` in the folder of WSL itself, never the one set in `.wslconfig`. To leave
@@ -69,7 +69,7 @@ Docker out, set `containers` to `false` in `nix/system-distro.nix`.
 
 ## Install
 
-Copy the image to Windows, and name it in `C:\Users\<you>\.wslconfig`:
+Copy the image to Windows (built, or from the releases), and name it in `C:\Users\<you>\.wslconfig`:
 
 ```ini
 [wsl2]
@@ -81,6 +81,14 @@ starts any more, remove the line and run `wsl --shutdown` again.
 
 The log is in `/mnt/wslg/stderr.log`, and `wsl --system` opens a shell in the system
 distro.
+
+## Release
+
+GitHub builds each push to `main`. For a release, set the version in `WSLGd/Cargo.toml` and
+`dwm-bridge/Cargo.toml`, run `cargo update --workspace` in both folders, run
+`dwm-bridge/test.sh`, and push a tag such as `v0.0.0`. That makes a draft with a zip file
+for each architecture, and the source code of all that is in the image. Boot the image
+before publishing it.
 
 ## License and acknowledgements
 

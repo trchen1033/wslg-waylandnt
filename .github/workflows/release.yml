@@ -1,0 +1,67 @@
+# For a tag like v1.2.3: builds the images and puts them in a draft release. Publish it
+# by hand, after dwm-bridge/test.sh has passed and WSL has booted the image.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Compare the tag with the version in Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(nix eval --raw .#default.release)"
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "wslg-waylandnt ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
+
+  build:
+    needs: draft
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: x64, runner: ubuntu-24.04 }
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build --print-build-logs
+      - name: Pack the image and its source code
+        run: |
+          name=wslg-waylandnt-${GITHUB_REF_NAME#v}-$ARCH
+          mkdir assets
+          # Files from the Nix store are read-only, which would stay so on Windows.
+          install -m644 result "system_$ARCH.vhd"
+          zip -9 "assets/$name.zip" "system_$ARCH.vhd" LICENSE
+          nix/sources.sh "assets/$name-sources.tar.zst"
+          cd assets
+          sha256sum -- * | tee "$name.sha256"
+          ls -l
+      - name: Add them to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" assets/* --clobber
