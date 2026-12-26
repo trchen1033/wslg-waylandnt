@@ -47,6 +47,10 @@ draw their own title bar (Chromium, GTK with `gtk_window_set_titlebar`, libadwai
 Those keep it. Their drawn
 shadow is cropped, and Windows supplies shadow, rounded corners, snap and resize
 borders. `--force-native-frame` gives those a Windows title bar as well.
+GTK applications and Chromium take the buttons from GNOME's settings, where the
+default is only a close button. To get all three:
+`gsettings set org.gnome.desktop.wm.preferences button-layout ':minimize,maximize,close'`
+(on NixOS, set it with `programs.dconf`).
 
 **DPI.** Each window has the DPI of its monitor, sent through
 `wp_fractional_scale_v1`, `wl_surface.preferred_buffer_scale` and `wl_output`.
