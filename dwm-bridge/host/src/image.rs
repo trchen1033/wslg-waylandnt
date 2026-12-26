@@ -4,7 +4,10 @@ use windows::core::{Result, GUID};
 use windows::Win32::{
     Foundation::{E_FAIL, E_INVALIDARG},
     Graphics::Imaging::*,
-    System::Com::{CoCreateInstance, StructuredStorage::CreateStreamOnHGlobal, CLSCTX_INPROC_SERVER, STREAM_SEEK_SET},
+    System::Com::{
+        CoCreateInstance, StructuredStorage::CreateStreamOnHGlobal, CLSCTX_INPROC_SERVER, STREAM_SEEK_END,
+        STREAM_SEEK_SET,
+    },
     UI::Shell::SHCreateMemStream,
 };
 
@@ -30,9 +33,22 @@ fn open(factory: &IWICImagingFactory, file: &[u8], format: &GUID) -> Result<IWIC
 
 /// Without transparency, which screenshots and the like would only have by mistake.
 pub fn to_png(file: &[u8]) -> Result<Vec<u8>> {
+    let factory = factory()?;
+    encode(&factory, &open(&factory, file, &GUID_WICPixelFormat24bppBGR)?)
+}
+
+/// From a square in premultiplied BGRA.
+#[allow(dead_code)] // Not used by wltest.
+pub fn pixels_to_png(size: u32, pixels: &[u8]) -> Result<Vec<u8>> {
+    let factory = factory()?;
     unsafe {
-        let factory = factory()?;
-        let source = open(&factory, file, &GUID_WICPixelFormat24bppBGR)?;
+        let bitmap = factory.CreateBitmapFromMemory(size, size, &GUID_WICPixelFormat32bppPBGRA, size * 4, pixels)?;
+        encode(&factory, &WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &bitmap)?)
+    }
+}
+
+fn encode(factory: &IWICImagingFactory, source: &IWICBitmapSource) -> Result<Vec<u8>> {
+    unsafe {
         let stream = CreateStreamOnHGlobal(Default::default(), true)?;
         let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
@@ -40,11 +56,11 @@ pub fn to_png(file: &[u8]) -> Result<Vec<u8>> {
         encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
         let frame = frame.ok_or(E_FAIL)?;
         frame.Initialize(None)?;
-        frame.WriteSource(&source, std::ptr::null())?;
+        frame.WriteSource(source, std::ptr::null())?;
         frame.Commit()?;
         encoder.Commit()?;
         let mut size = 0;
-        stream.Seek(0, windows::Win32::System::Com::STREAM_SEEK_END, Some(&mut size))?;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
         stream.Seek(0, STREAM_SEEK_SET, None)?;
         let mut png = vec![0u8; size as usize];
         stream.Read(png.as_mut_ptr().cast(), size as u32, None).ok()?;

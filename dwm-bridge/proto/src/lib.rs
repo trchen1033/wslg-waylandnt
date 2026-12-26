@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 const MAX_HEADER: usize = 512 << 20; // What is on the clipboard is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -182,6 +182,38 @@ pub enum ToHost {
     TrayMenu { id: u16, x: i32, y: i32, entries: Vec<MenuEntry> },
     /// An application wants attention. Windows plays its own sound for that.
     Bell,
+    /// Shows a notification, in place of the one with the same number. Its image is in the
+    /// payload, as for `Icon`.
+    Notify { id: u32, notification: Notification },
+    NotifyClose { id: u32 },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Notification {
+    /// Identifies the application. The user can change settings for each one.
+    pub app: String,
+    /// What it calls itself.
+    pub name: String,
+    pub title: String,
+    pub body: String,
+    /// A click on it is an action too, called "default".
+    pub default: bool,
+    /// Names and labels of the buttons.
+    pub actions: Vec<(String, String)>,
+    /// Stays on the screen until the user has seen it.
+    pub critical: bool,
+    pub long: bool,
+    pub silent: bool,
+    /// Not to be kept when it leaves the screen.
+    pub transient: bool,
+    pub image: Option<u32>,
+}
+
+/// Private messages do not belong into a log.
+impl std::fmt::Debug for Notification {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Notification {{ app: {:?}, actions: {}, image: {:?} }}", self.app, self.actions.len(), self.image)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -288,6 +320,9 @@ pub enum ToCompositor {
     /// On an icon in the notification area, in physical pixels.
     TrayClick { id: u16, button: TrayButton, x: i32, y: i32 },
     TrayChosen { id: u16, entry: i32 },
+    NotificationInvoked { id: u32, action: String },
+    /// 1: expired, 2: by the user, 3: by `NotifyClose`, 4: for another reason
+    NotificationClosed { id: u32, reason: u32 },
     /// Whether a device is open for the application. It is opened when there is
     /// sound, which takes a while, and closed after some silence.
     AudioDevice { id: u32, open: bool },

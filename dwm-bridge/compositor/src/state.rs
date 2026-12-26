@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, notifications::Notifications, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -151,6 +151,7 @@ pub struct App {
     pub xwayland: Option<Xwayland>,
     pub audio: Option<Audio>,
     pub tray: Option<Tray>,
+    pub notifications: Option<Notifications>,
     pub typing: Typing,
 
     pub windows: HashMap<WinId, Window>,
@@ -213,6 +214,7 @@ impl App {
             xwayland: None,
             audio: None,
             tray: None,
+            notifications: None,
             typing: Default::default(),
             pointer: Default::default(),
             last_click: None,
@@ -367,6 +369,20 @@ impl App {
             ToCompositor::TrayChosen { id, entry } => {
                 if let Some(tray) = &self.tray {
                     tray.chosen(id, entry);
+                }
+            }
+            ToCompositor::NotificationInvoked { id, action } => {
+                // The application may use it to show its window.
+                let old = Duration::from_secs(60);
+                self.activation.retain_tokens(|_, data| data.timestamp.elapsed() < old);
+                let token = self.activation.create_external_token(None).0.to_string();
+                if let Some(n) = &self.notifications {
+                    n.invoked(id, action, token);
+                }
+            }
+            ToCompositor::NotificationClosed { id, reason } => {
+                if let Some(n) = &self.notifications {
+                    n.closed(id, reason);
                 }
             }
             ToCompositor::Monitors(m) => self.update_outputs(m),

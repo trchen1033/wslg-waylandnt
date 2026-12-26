@@ -290,6 +290,32 @@ check "drag contents stay out of the log" "$(grep -c '日本語\|win.ini\|a b.tx
 $p 0 close; wait
 }
 
+# Part of the test below. They only go to the notification center, without a sound, and wltest
+# plays the user.
+notifications() {
+notify() { # replaced ID, summary, body, actions, number of hints, more hints...
+    DBUS_SESSION_BUS_ADDRESS=$(cat "$tmp/bus") busctl --user call org.freedesktop.Notifications \
+        /org/freedesktop/Notifications org.freedesktop.Notifications Notify 'susssasa{sv}i' "dwm-bridge test" "$1" "" "$2" "$3" \
+        $4 "$5" desktop-entry s dwm-bridge-test "${@:6}" -- -1
+}
+signals() { grep -A2 "member=$1" "$tmp/signals" | grep -o 'uint32 .*\|string .*' | tr '\n' ' '; }
+notify 0 'Hello <1>' '<b>bold</b> &amp; "ž"' '4 default Open yes _Yes' 2 image-data '(iiibiiay)' 1 1 3 false 8 3 3 255 0 0 > "$tmp/id1"
+notify 0 Second "" 0 2 urgency y 2 > "$tmp/id2"; sleep 0.7
+check "notifications get numbers" "$(cat "$tmp/id1" "$tmp/id2" | tr '\n' ' ')" 'u 1 u 2 '
+$t toasts dwm-bridge-test > "$tmp/toasts"
+check "Windows has them" "$(grep -c '<text>Hello &lt;1&gt;</text><text>bold &amp; "ž"</text><image .*content="_Yes"' "$tmp/toasts") $(grep -c '<text>Second</text>.*dismiss' "$tmp/toasts")" "1 1"
+notify 2 Replaced "" 0 1 > /dev/null; sleep 0.5
+check "one is replaced" "$($t toasts dwm-bridge-test | grep -o '^2 .*' | grep -o '<text>[^&]*</text>' | tr '\n' ' ')" '<text>Replaced</text> '
+$t tray 0 toast 1; $t tray 0 toast -1 # no such notification
+$t tray 1 toast 1; sleep 0.3
+check "button of a notification" "$(signals ActionInvoked)$(signals NotificationClosed) $(signals ActivationToken | grep -c 'uint32 1 string "..')" \
+    'uint32 1 string "yes" uint32 1 uint32 2  1'
+DBUS_SESSION_BUS_ADDRESS=$(cat "$tmp/bus") busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+    org.freedesktop.Notifications CloseNotification u 2; sleep 0.5
+check "application closes a notification" "$(signals NotificationClosed)$($t toasts dwm-bridge-test | wc -l)" 'uint32 1 uint32 2 uint32 2 uint32 3 0'
+$t toasts dwm-bridge-test forget
+}
+
 # Icons in the notification area. They appear on the real taskbar for a moment, since
 # there is no other, but get their clicks from wltest.
 tray() {
@@ -298,7 +324,7 @@ app=target/release/examples/tray-app
 [ -x $app ] && command -v dbus-run-session > /dev/null || { echo "skip  notification area: no $app or dbus-run-session"; return; }
 RUST_LOG=dwm_bridge=trace timeout 30 env -u DBUS_SESSION_BUS_ADDRESS dbus-run-session -- \
     out/dwm-bridge --test --no-xwayland --no-shared-memory bash -c \
-    "sleep 1; $app > $tmp/app & sleep 1.5; $app menu-only > $tmp/menu-only & cat $tmp/fifo; kill %1; sleep 1; cat $tmp/fifo; kill %2" \
+    "echo \$DBUS_SESSION_BUS_ADDRESS > $tmp/bus; dbus-monitor \"interface='org.freedesktop.Notifications',type=signal\" > $tmp/signals & sleep 1; $app > $tmp/app & sleep 1.5; $app menu-only > $tmp/menu-only & cat $tmp/fifo; kill %2; sleep 1; cat $tmp/fifo; kill %3 %1" \
     > "$tmp/log" 2>&1 &
 mkfifo "$tmp/fifo"
 item() { grep -o 'm=TrayItem.*' "$tmp/log" | sed -n "$1p"; }
@@ -316,6 +342,7 @@ for key in 40 40 39 13; do $t tray "$id" key $key; sleep 0.15; done; sleep 0.3
 check "its menu" "$(tail -1 "$tmp/app")" 'clicked 21'
 $t tray "$id2" left; sleep 0.6; $t tray "$id2" key 40; $t tray "$id2" key 13; sleep 0.4
 check "icon with only a menu" "$(cat "$tmp/menu-only")" $'registered\nclicked 10'
+command -v busctl > /dev/null && notifications || echo "skip  notifications: busctl is not in PATH"
 echo > "$tmp/fifo"; sleep 0.6
 check "it goes with the application" "$($t tray "$id" shown) $($t tray "$id2" shown)" 'false true'
 echo > "$tmp/fifo"; wait

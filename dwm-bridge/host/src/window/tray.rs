@@ -1,6 +1,6 @@
 //! Icons of applications in the notification area of the taskbar, and their menus.
 
-use super::{icon, registry_flag, wndproc, App, Error, WM_TRAY};
+use super::{icon, registry_flag, wndproc, App, Error, WM_TEST_TOAST, WM_TRAY};
 use bridge_proto::{MenuEntry, ToCompositor, TrayButton};
 use std::{
     cell::{Cell, RefCell},
@@ -143,6 +143,10 @@ impl App {
             };
             let (x, y) = (super::lo(wp.0 as isize), super::hi(wp.0 as isize));
             self.send(ToCompositor::TrayClick { id, button, x, y });
+            return Some(LRESULT(0));
+        }
+        if msg == WM_TEST_TOAST && self.test_hooks.get() {
+            self.toasts.test(wp.0 as u32, lp.0, &self.out);
             return Some(LRESULT(0));
         }
         if msg == self.tray.taskbar_created.get() || msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE {

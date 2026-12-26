@@ -35,6 +35,7 @@ use windows::Win32::UI::{
 
 mod drag;
 mod icon;
+mod toast;
 mod tray;
 
 type Error = Box<dyn std::error::Error>;
@@ -50,6 +51,9 @@ const WM_TEST_CHECK_KEYS: u32 = WM_APP + 3;
 const WM_TEST_DRAG: u32 = WM_APP + 4;
 /// From an icon in the notification area.
 const WM_TRAY: u32 = WM_APP + 5;
+/// Test hook, for the window of the notification area: wParam is a notification, lParam a
+/// button of it, or -1 when it is dismissed.
+const WM_TEST_TOAST: u32 = WM_APP + 6;
 const TOPLEVEL_CLASS: PCWSTR = w!("WlBridgeToplevel");
 const POPUP_CLASS: PCWSTR = w!("WlBridgePopup");
 
@@ -105,6 +109,8 @@ struct App {
     monitors: RefCell<Vec<Monitor>>,
     drag: drag::Drag,
     tray: tray::Tray,
+    toasts: toast::Toasts,
+    toast_serial: Cell<u32>,
 }
 
 thread_local!(static APP: OnceCell<&'static App> = const { OnceCell::new() });
@@ -239,6 +245,8 @@ pub fn run() -> Result<(), Error> {
             monitors: Default::default(),
             drag: Default::default(),
             tray: Default::default(),
+            toasts: Default::default(),
+            toast_serial: Default::default(),
         }));
         APP.with(|a| a.set(app).ok());
         app.send(ToCompositor::Hello { version: VERSION, token: token.trim().into() });
@@ -253,6 +261,7 @@ pub fn run() -> Result<(), Error> {
             DispatchMessageW(&msg);
         }
         app.tray_clear();
+        app.toasts.clear();
     }
     Ok(())
 }
@@ -535,6 +544,8 @@ impl App {
                     let _ = unsafe { Debug::MessageBeep(MB_OK) };
                 }
             }
+            ToHost::Notify { id, notification } => self.toast(id, notification, &payload)?,
+            ToHost::NotifyClose { id } => self.toasts.close(id, &self.out),
             // The reader thread has dealt with these.
             ToHost::AudioOpen { .. }
             | ToHost::AudioPlay { .. }

@@ -159,6 +159,20 @@ The system distro finds the bus in `/mnt/wslg/run/user/1000`, where WSL shows th
 the user's distro. D-Bus only asks for the same user ID. So this needs a distro with systemd
 or something else that puts a bus there, and works for user 1000 only.
 
+### Notifications
+
+The compositor is also the server for `org.freedesktop.Notifications`, on the same bus and
+under the same conditions, and shows notifications as those of Windows, with their picture
+and buttons.
+- Windows keeps them in its notification center until the user removes them, unless the
+  application asks for something else. It alone decides how long they are on the screen, but
+  critical ones stay there.
+- Each application has its own switch in the Windows settings. For that, Windows needs an
+  entry for it in the registry, `HKCU\Software\Classes\AppUserModelId\WlBridge.<name>`,
+  which stays.
+- They are removed when WSL shuts down, as there would be no one to react to a click.
+- Windows shows only text, so bold and the like are lost. It chooses the sound, too.
+
 ## Where the pixels live
 
 Clients draw into `wl_shm` memory. Changed rectangles are copied once into a
@@ -197,7 +211,6 @@ needs another kind of pixel source; the rest stays the same.
 
 - Start menu entries
 - Icons from themes other than hicolor, Adwaita and Breeze
-- Notifications (`org.freedesktop.Notifications`)
 - In the notification area: X11 icons from before `StatusNotifierItem`, overlay icons, the
   mouse wheel, and pictures in menus
 - Touch, pen and pointer lock

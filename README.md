@@ -40,13 +40,14 @@ which makes these possible:
   composition shown at the text cursor.
 - **Icons where Windows has them.** Windows show the icon of their application, and status
   icons appear in the notification area of the taskbar, with native menus.
+- **Native notifications.** Those of Linux applications are in the notification center,
+  with their pictures and buttons.
 - **Native audio mixing.** Each application that plays sound has its own name and volume
   in the Windows volume mixer.
 
 ### What is missing
 
 - Start menu entries
-- Notifications
 - Touch, pen and pointer lock, which many games need
 - Rendering straight into memory shared with Windows. OpenGL uses the GPU, but finished
   frames are copied, as in WSLg

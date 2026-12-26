@@ -516,6 +516,24 @@ fn xpm_color(definition: &str) -> [u8; 4] {
     name.parse::<svgtypes::Color>().map_or([0, 0, 0, 255], |c| [c.blue, c.green, c.red, 255])
 }
 
+/// From rows of RGB or RGBA, where the last one may be shorter.
+pub fn rgb(w: i32, h: i32, row: i32, alpha: bool, data: &[u8]) -> Option<Image> {
+    let channels = if alpha { 4 } else { 3 };
+    let (w, h, row) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?, usize::try_from(row).ok()?);
+    let used = w as usize * channels;
+    if w == 0 || w > LARGEST || h > LARGEST || row < used {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        for p in data.get(y * row..y * row + used)?.chunks_exact(channels) {
+            let a = if alpha { p[3] as u32 } else { 255 };
+            pixels.extend([p[2], p[1], p[0], 255].map(|c| (c as u32 * a / 255) as u8));
+        }
+    }
+    square(w, h, &pixels)
+}
+
 fn swap_red_blue(mut pixels: Vec<u8>) -> Vec<u8> {
     pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     pixels

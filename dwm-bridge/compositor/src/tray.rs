@@ -36,7 +36,7 @@ const BUS: &str = "org.freedesktop.DBus";
 /// An application that does not answer keeps the others waiting.
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// The session bus comes and goes with the user's session.
-const RETRY: Duration = Duration::from_secs(5);
+pub const RETRY: Duration = Duration::from_secs(5);
 
 type Error = Box<dyn std::error::Error>;
 type Properties = HashMap<String, OwnedVariant>;
@@ -423,7 +423,7 @@ fn tooltip(p: &Properties) -> String {
 }
 
 /// The text may have a few HTML tags.
-fn without_markup(text: &str) -> String {
+pub fn without_markup(text: &str) -> String {
     let text = text.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
     let mut out = String::new();
     let mut rest = text.as_str();
@@ -433,7 +433,7 @@ fn without_markup(text: &str) -> String {
         rest = &rest[start + end + 1..];
     }
     out += rest;
-    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&");
     out.trim().to_string()
 }
 

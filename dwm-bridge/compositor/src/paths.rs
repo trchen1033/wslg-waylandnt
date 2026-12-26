@@ -157,7 +157,7 @@ fn uri_of(path: &str) -> String {
 }
 
 /// The path in file:///path, file://host/path and file:/path.
-fn path_of(uri: &str) -> Option<String> {
+pub fn path_of(uri: &str) -> Option<String> {
     let (scheme, rest) = uri.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("file") {
         return None;

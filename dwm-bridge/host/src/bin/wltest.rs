@@ -32,7 +32,8 @@ mod win {
         thread::sleep,
         time::Duration,
     };
-    use windows::core::{w, BOOL, PWSTR};
+    use windows::core::{w, BOOL, HSTRING, PWSTR};
+    use windows::UI::Notifications::ToastNotificationManager;
     use windows::Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -41,6 +42,7 @@ mod win {
             DataExchange::*,
             LibraryLoader::GetModuleFileNameW,
             Memory::{GlobalLock, GlobalSize},
+            Registry::{RegDeleteKeyW, HKEY_CURRENT_USER},
             Threading::{
                 OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             },
@@ -78,7 +80,8 @@ mod win {
     }
 
     /// What Explorer does for an icon in the notification area.
-    /// ID shown: whether there is one; ID left|middle|right; ID key VK: for its menu
+    /// ID shown: whether there is one; ID left|middle|right; ID key VK: for its menu;
+    /// ID toast BUTTON: a click on a notification, or -1 to dismiss it
     unsafe fn tray(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let mut h = HWND::default();
         let _ = EnumWindows(Some(find_tray), LPARAM(&raw mut h as isize));
@@ -97,12 +100,26 @@ mod win {
                 post(WM_KEYDOWN, key, 1)?;
                 return Ok(post(WM_KEYUP, key, 1)?);
             }
+            "toast" => return Ok(post(WM_APP + 6, id as usize, args[2].parse()?)?),
             "left" => NIN_SELECT,
             "middle" => WM_MBUTTONUP,
             _ => WM_CONTEXTMENU,
         };
         const WM_TRAY: u32 = WM_APP + 5;
         Ok(post(WM_TRAY, 200 << 16 | 100, (id as isize) << 16 | event as isize)?)
+    }
+
+    /// APP: what the notification center has from an application; APP forget: remove its settings
+    fn toasts(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+        let id = format!("WlBridge.{}", args[0]);
+        if args.get(1).is_some_and(|a| a == "forget") {
+            let key = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{id}"));
+            return Ok(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &key) }.ok()?);
+        }
+        for toast in ToastNotificationManager::History()?.GetHistoryWithId(&HSTRING::from(id))? {
+            println!("{} {}", toast.Tag()?, toast.Content()?.GetXml()?);
+        }
+        Ok(())
     }
 
     unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
@@ -195,6 +212,9 @@ mod win {
                 return Ok(());
             }
             _ => {}
+        }
+        if args.first().is_some_and(|a| a == "toasts") {
+            return toasts(&args[1..]);
         }
         if args.first().is_some_and(|a| a == "tray") {
             return unsafe { tray(&args[1..]) };
