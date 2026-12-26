@@ -5,6 +5,7 @@ mod audio;
 mod clipboard;
 mod drag;
 mod host;
+mod icons;
 mod keymap;
 mod paths;
 mod scene;
@@ -197,7 +198,9 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let audio = options.wslg.then(|| audio::start(&host));
     let (clipboard, copies) = clipboard::Clipboard::new();
     let (drag, drags) = drag::Drag::new();
-    let distro = paths::Distro::new(if options.wslg { "/mnt/wslg/distro" } else { "/" });
+    let root = if options.wslg { "/mnt/wslg/distro" } else { "/" };
+    let distro = paths::Distro::new(root);
+    let (icons, found_icons) = icons::Icons::new(root.into());
     let mut app = App::new(
         display.handle(),
         host,
@@ -206,6 +209,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         options.force_native,
         clipboard,
         drag,
+        icons,
         distro.into(),
     );
     app.audio = audio;
@@ -217,6 +221,12 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     handle.insert_source(drags, |event, _, app| {
         if let Event::Msg((generation, contents)) = event {
             app.drag_ready(generation, contents);
+        }
+    })?;
+
+    handle.insert_source(found_icons, |event, _, app| {
+        if let Event::Msg((win, generation, images)) = event {
+            app.icon_found(win, generation, images);
         }
     })?;
 

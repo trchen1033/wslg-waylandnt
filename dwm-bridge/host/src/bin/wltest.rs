@@ -142,6 +142,23 @@ mod win {
             };
             match args[1].as_str() {
                 "shot" => std::fs::write(&args[2], capture(h)?)?,
+                // icon big|small [FILE]: prints its size, and draws it
+                "icon" => {
+                    let big = args[2] == "big";
+                    let r = SendMessageW(h, WM_GETICON, Some(WPARAM(big as usize)), None);
+                    let mut info = ICONINFO::default();
+                    if r.0 == 0 || GetIconInfo(HICON(r.0 as *mut _), &mut info).is_err() {
+                        return Ok(println!("none"));
+                    }
+                    let mut bitmap = BITMAP::default();
+                    GetObjectW(info.hbmColor.into(), size_of::<BITMAP>() as i32, Some((&raw mut bitmap).cast()));
+                    let size = bitmap.bmWidth;
+                    let image = draw(size, size, |dc| DrawIconEx(dc, 0, 0, HICON(r.0 as *mut _), size, size, 0, None, DI_NORMAL))?;
+                    println!("{size}");
+                    if let Some(file) = args.get(3) {
+                        std::fs::write(file, image)?;
+                    }
+                }
                 "focus" => post(WM_SETFOCUS, 0, 0),
                 "unfocus" => post(WM_KILLFOCUS, 0, 0),
                 "type" => {
@@ -229,7 +246,16 @@ mod win {
     unsafe fn capture(h: HWND) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut r = RECT::default();
         GetWindowRect(h, &mut r)?;
-        let (w, ht) = (r.right - r.left, r.bottom - r.top);
+        const RENDER_FULL_CONTENT: u32 = 2;
+        draw(r.right - r.left, r.bottom - r.top, |dc| PrintWindow(h, dc, PRINT_WINDOW_FLAGS(RENDER_FULL_CONTENT)).ok())
+    }
+
+    /// A BMP file with what `paint` draws, on black.
+    unsafe fn draw(
+        w: i32,
+        ht: i32,
+        paint: impl FnOnce(HDC) -> windows::core::Result<()>,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
         let info = BITMAPINFO {
@@ -246,8 +272,7 @@ mod win {
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
         SelectObject(dc, bmp.into());
-        const RENDER_FULL_CONTENT: u32 = 2;
-        PrintWindow(h, dc, PRINT_WINDOW_FLAGS(RENDER_FULL_CONTENT)).ok()?;
+        paint(dc)?;
         let _ = GdiFlush();
         let len = (w * ht * 4) as usize;
         let mut out = b"BM".to_vec();

@@ -34,6 +34,7 @@ use windows::Win32::UI::{
 };
 
 mod drag;
+mod icon;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -69,6 +70,7 @@ struct Win {
     fullscreen: Cell<Option<WINDOWPLACEMENT>>,
     /// Scene whose completion is withheld while minimized, so clients stop drawing.
     held: Cell<Option<u32>>,
+    icon: icon::Icon,
 }
 
 struct App {
@@ -407,6 +409,11 @@ impl App {
                     }
                 }
             }
+            ToHost::Icon { win, sizes } => {
+                if let Some(w) = self.win(win) {
+                    w.icon.set(&w, icon::images(&sizes, &payload)?);
+                }
+            }
             ToHost::NativeFrame { win, native } => {
                 if let Some(w) = self.win(win) {
                     if w.native.replace(native) != native {
@@ -562,6 +569,7 @@ impl App {
                 limits: Default::default(),
                 fullscreen: Default::default(),
                 held: Default::default(),
+                icon: Default::default(),
             });
             self.wins.borrow_mut().insert(id, win.clone());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, id as isize);
@@ -569,6 +577,10 @@ impl App {
                 eprintln!("wlhost: cannot drop on this window: {e}");
             }
             if win.toplevel {
+                // Until it gets its own, if ever.
+                if let Some(p) = &parent_win {
+                    win.icon.set(&win, p.icon.images());
+                }
                 self.configure(&win);
             }
         }
@@ -933,6 +945,7 @@ impl App {
             }
             WM_DPICHANGED if w.toplevel => {
                 w.scale.set((wp.0 & 0xffff) as f64 / 96.);
+                w.icon.refresh(w);
                 let r = unsafe { *(lp.0 as *const RECT) };
                 let (cx, cy) = (r.right - r.left, r.bottom - r.top);
                 let _ = unsafe {
@@ -1194,11 +1207,16 @@ fn cursor_id(name: &str) -> PCWSTR {
     }
 }
 
-fn make_cursor(w: i32, h: i32, hot: (i32, i32), mut pixels: Vec<u8>) -> Result<HCURSOR, Error> {
+fn make_cursor(w: i32, h: i32, hot: (i32, i32), pixels: Vec<u8>) -> Result<HCURSOR, Error> {
+    Ok(HCURSOR(make_icon(w, h, Some(hot), pixels)?.0))
+}
+
+/// An icon, or a cursor if it has a hot spot.
+fn make_icon(w: i32, h: i32, hot: Option<(i32, i32)>, mut pixels: Vec<u8>) -> Result<HICON, Error> {
     if w <= 0 || h <= 0 || pixels.len() != (w * h * 4) as usize {
-        return Err("bad cursor image".into());
+        return Err("bad icon or cursor image".into());
     }
-    // Wayland alpha is premultiplied, Windows cursor alpha is not.
+    // Wayland alpha is premultiplied, that of Windows icons and cursors is not.
     for p in pixels.chunks_exact_mut(4) {
         let a = p[3] as u32;
         if a != 0 && a != 255 {
@@ -1207,19 +1225,20 @@ fn make_cursor(w: i32, h: i32, hot: (i32, i32), mut pixels: Vec<u8>) -> Result<H
             }
         }
     }
+    let (x, y) = hot.unwrap_or_default();
     unsafe {
         let color = CreateBitmap(w, h, 1, 32, Some(pixels.as_ptr().cast()));
         let mask_bits = vec![0u8; (((w + 15) / 16 * 2) * h) as usize];
         let mask = CreateBitmap(w, h, 1, 1, Some(mask_bits.as_ptr().cast()));
         let icon = CreateIconIndirect(&ICONINFO {
-            fIcon: false.into(),
-            xHotspot: hot.0.max(0) as u32,
-            yHotspot: hot.1.max(0) as u32,
+            fIcon: hot.is_none().into(),
+            xHotspot: x.max(0) as u32,
+            yHotspot: y.max(0) as u32,
             hbmMask: mask,
             hbmColor: color,
         });
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
-        Ok(HCURSOR(icon?.0))
+        Ok(icon?)
     }
 }

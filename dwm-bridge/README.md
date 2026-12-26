@@ -130,6 +130,17 @@ output, so that Windows gets the applications separately, with their names.
 - The microphone is on only while a Linux application records.
 - The X11 bell plays the default sound of Windows.
 
+### Icons
+
+An application can send its icon (`xdg-toplevel-icon-v1`, or `_NET_WM_ICON` in X11). For all
+others the compositor looks for the desktop file that belongs to the app ID, and for its
+icon in the themes. If the kernel lets it read the application's environment and root
+folder in `/proc`, it searches where the application would, which also finds programs from
+`nix shell`. That takes the same user and group ID. The compositor gets no privileges for
+this: in the system distro it runs as 1000:1000, and where that is not enough, it searches
+only the usual folders and those next to the program. Windows without an icon show that of
+their parent.
+
 ## Where the pixels live
 
 Clients draw into `wl_shm` memory. Changed rectangles are copied once into a
@@ -168,10 +179,10 @@ needs another kind of pixel source; the rest stays the same.
 
 - Images and HTML on the clipboard and in drags between Windows and Linux (these
   stay among Linux applications)
-- Start menu entries and window icons
+- Start menu entries
+- Icons from themes other than hicolor, Adwaita and Breeze
 - Touch, pen and pointer lock
 - Rotated buffers (`wl_surface.set_buffer_transform`)
-- Dragging from a menu button straight into the menu with the button held
 - Protocols: dmabuf
 
 ## Layout

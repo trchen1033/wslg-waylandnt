@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 const MAX_HEADER: usize = 128 << 20; // Clipboard text is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -93,6 +93,8 @@ pub enum ToHost {
     DropSurface { surf: SurfId },
     Title { win: WinId, title: String },
     AppId { win: WinId, app_id: String },
+    /// Edge lengths of square images, whose pixels follow in the payload.
+    Icon { win: WinId, sizes: Vec<u32> },
     /// true: standard Windows caption and frame. false: the client draws its own
     /// title bar; Windows still supplies shadow, rounding, snap and resize.
     NativeFrame { win: WinId, native: bool },

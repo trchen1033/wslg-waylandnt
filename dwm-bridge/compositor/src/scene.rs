@@ -364,23 +364,31 @@ pub fn cursor_image(surface: &WlSurface) -> Option<(ToHost, Vec<u8>)> {
     })
 }
 
+/// All pixels of a buffer, and its size.
+pub fn buffer_pixels(buffer: &WlBuffer) -> Option<((i32, i32), Vec<u8>)> {
+    with_buffer_contents(buffer, |pool, len, data| {
+        let (w, h) = (data.width, data.height);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        // SAFETY: this is the pool, and there is room for all of the buffer.
+        unsafe { copy_rect(pool, len, data.offset, data.stride, Rect { x: 0, y: 0, w, h }, pixels.as_mut_ptr()) };
+        if data.format == Format::Xrgb8888 {
+            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        }
+        ((w, h), pixels)
+    })
+    .ok()
+}
+
 /// Size in pixels, pixels per logical pixel, and the pixels of a single surface.
 pub fn image(surface: &WlSurface) -> Option<((i32, i32), f64, Vec<u8>)> {
     with_states(surface, |states| {
         let mut d = surf(states).borrow_mut();
         let (w, h) = d.size?;
         let buffer = d.buffer.take()?;
-        let mut pixels = vec![0u8; (w * h * 4) as usize];
-        let all = Rect { x: 0, y: 0, w, h };
-        let ok = with_buffer_contents(&buffer, |pool, len, data| unsafe {
-            copy_rect(pool, len, data.offset, data.stride, all, pixels.as_mut_ptr());
-        });
+        let contents = buffer_pixels(&buffer);
         // Kept, as clients may switch back to a cursor without a new commit.
         d.buffer = Some(buffer);
-        ok.ok()?;
-        if !d.alpha {
-            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-        }
+        let (_, pixels) = contents?;
         Some(((w, h), w as f64 / d.dst.0.max(1) as f64, pixels))
     })
 }

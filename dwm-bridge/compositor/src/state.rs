@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::Icons, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -64,6 +64,7 @@ use smithay::{
         shm::{ShmHandler, ShmState},
         tablet_manager::TabletSeatHandler,
         viewporter::ViewporterState,
+        xdg_toplevel_icon::XdgToplevelIconManager,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -105,6 +106,10 @@ pub struct Window {
     pub crop: Rect,
     limits: ((i32, i32), (i32, i32)),
     origin: (i32, i32),
+    /// Number of the latest search for its icon.
+    pub icon: u32,
+    /// The client has set another icon since the last commit.
+    pub new_icon: bool,
     pub dirty: bool,
     /// Serial of the scene on its way to the screen; at most one at a time.
     in_flight: Option<u32>,
@@ -139,6 +144,7 @@ pub struct App {
     pub text_inputs: TextInputs,
     pub clipboard: Clipboard,
     pub drag: Drag,
+    pub icons: Icons,
     pub distro: Arc<Distro>,
     primary: PrimarySelectionState,
     activation: XdgActivationState,
@@ -181,6 +187,7 @@ impl App {
         force_native: bool,
         clipboard: Clipboard,
         drag: Drag,
+        icons: Icons,
         distro: Arc<Distro>,
     ) -> Self {
         let mut seats = SeatState::new();
@@ -192,6 +199,8 @@ impl App {
         ViewporterState::new::<App>(&dh);
         CursorShapeManagerState::new::<App>(&dh);
         XdgDecorationState::new::<App>(&dh);
+        let mut icon_sizes = XdgToplevelIconManager::new::<App>(&dh);
+        [16, 32, 64].iter().for_each(|size| icon_sizes.add_icon_size(*size));
         App {
             compositor: CompositorState::new_v6::<App>(&dh),
             xdg: XdgShellState::new::<App>(&dh),
@@ -218,6 +227,7 @@ impl App {
             force_native,
             clipboard,
             drag,
+            icons,
             distro,
             windows: Default::default(),
             by_surface: Default::default(),
@@ -239,7 +249,7 @@ impl App {
         self.start.elapsed().as_millis() as u32
     }
 
-    fn window_of(&self, surface: &WlSurface) -> Option<WinId> {
+    pub fn window_of(&self, surface: &WlSurface) -> Option<WinId> {
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;
@@ -264,6 +274,8 @@ impl App {
             crop: Default::default(),
             limits: Default::default(),
             origin: Default::default(),
+            icon: 0,
+            new_icon: false,
             dirty: false,
             in_flight: None,
             callbacks: Vec::new(),
@@ -694,6 +706,7 @@ impl App {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.dirty = true;
         w.committed = w.acked;
+        let new_icon = std::mem::take(&mut w.new_icon) && w.created;
         let surface = w.surface().clone();
         scene::take_buffers(&surface);
         let mapped = scene::has_content(&surface);
@@ -714,6 +727,7 @@ impl App {
                     self.host.send(ToHost::CreateToplevel { win: id, parent });
                     self.send_title(&t, id);
                     self.send_app_id(&t, id);
+                    self.update_icon(id);
                 }
             }
             Role::Popup { surface: popup, positioner, .. } if !mapped => {
@@ -730,6 +744,9 @@ impl App {
                 }
             }
             _ => self.update_window(id),
+        }
+        if new_icon {
+            self.update_icon(id);
         }
     }
 
@@ -1008,6 +1025,7 @@ impl XdgShellHandler for App {
     fn app_id_changed(&mut self, t: ToplevelSurface) {
         if let Some(id) = self.created(t.wl_surface()) {
             self.send_app_id(&t, id);
+            self.update_icon(id);
         }
     }
     fn move_request(&mut self, t: ToplevelSurface, _: WlSeat, _: Serial) {
@@ -1050,7 +1068,7 @@ impl App {
 }
 
 impl App {
-    fn is_x11(&self, surface: &WlSurface) -> bool {
+    pub fn is_x11(&self, surface: &WlSurface) -> bool {
         let pid = surface.client().and_then(|c| c.get_credentials(&self.dh).ok()).map(|c| c.pid);
         self.xwayland.as_ref().zip(pid).is_some_and(|(x, pid)| x.is_satellite(pid))
     }

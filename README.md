@@ -30,8 +30,8 @@ which makes these possible:
 
 ### What is missing
 
-- Start menu entries and window icons
-- Images, files, and drag and drop between Windows and Linux; the clipboard is text only
+- Start menu entries
+- Images on the clipboard and in drags between Windows and Linux; text and files work
 - Touch, pen and pointer lock, which many games need
 - Rendering straight into memory shared with Windows. OpenGL uses the GPU, but finished
   frames are copied, as in WSLg

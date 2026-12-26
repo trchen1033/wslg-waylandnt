@@ -48,6 +48,7 @@ check "over-the-spot keeps preedit in Windows" "$(grep -c 'ImePreedit' "$tmp/log
 before=$(info client)
 $t 0 dpi 96; sleep 0.7
 at96=$(info client)
+check "icon from the theme, at 96 DPI" "$($t 0 icon small) $($t 0 icon big)" "16 32"
 check "smaller at 96 DPI" "$(( ${at96%x*} < ${before%x*} ))" 1
 # A buffer rendered for the new scale has exactly as many pixels as it covers.
 check "client redraws at new scale" \
@@ -145,8 +146,10 @@ cat > "$tmp/run.sh" <<'EOS'
 cd "$1"
 wait_for() { while [ ! -e "$1" ]; do sleep 0.05; done; }
 sleep 1; pgrep -P $PPID -f xwayland-satellite > early; touch idle
-xterm -e sh -c 'cat > typed' &
+xterm -T icon -e sh -c 'cat > typed' &
 wait_for copied-on-windows
+xprop -name icon -f _NET_WM_ICON 32c -set _NET_WM_ICON '2, 2, 4294901760, 4278255360, 4278190335, 4294967295'
+xprop -name icon -f WM_CLASS 8s -set WM_CLASS HasIcon
 xprop -root RESOURCE_MANAGER > dpi
 timeout 5 xclip -o -selection clipboard > pasted
 printf 'from X11\nžluťoučký 🐎' | xclip -i -selection clipboard
@@ -170,6 +173,7 @@ check "X11 keyboard" "$(cat "$tmp/typed")" 'Hello, X_11'
 $p copy $'from Windows\r\n日本語 🐎'; sleep 0.3
 touch "$tmp/copied-on-windows"; await copied-on-linux; sleep 0.5
 check "X11 DPI" "$(grep -o '[0-9]*\\n' "$tmp/dpi")" "$($p | sed -n '1s/.* dpi \([0-9]*\).*/\1/p')\\n"
+check "X11 icon" "$($p 0 icon small | tr 0-9 x)" xx
 check "X11 paste from Windows" "$(cat "$tmp/pasted")" $'from Windows\n日本語 🐎'
 check "X11 copy to Windows" "$($p paste)" $'from X11\r\nžluťoučký 🐎'
 $p copyfiles 'C:\a b\ž.txt' '\\server\share\x'; sleep 0.3

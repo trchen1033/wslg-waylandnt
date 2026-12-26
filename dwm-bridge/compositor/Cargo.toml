@@ -9,7 +9,9 @@ bridge-proto = { path = "../proto" }
 libc = "0.2"
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
 smithay = { version = "0.7.1", default-features = false, features = ["wayland_frontend"] }
+resvg = { version = "0.51", default-features = false }
+svgtypes = "0.16"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-x11rb = { version = "0.14", features = ["xkb"] }
+x11rb = { version = "0.14", features = ["res", "xkb"] }
 xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }

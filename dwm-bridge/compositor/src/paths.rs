@@ -4,7 +4,7 @@
 use std::{
     ffi::CString,
     fs::File,
-    io::{Error, Read, Result},
+    io::{Error, ErrorKind, Read, Result},
     os::fd::{AsRawFd, FromRawFd},
 };
 
@@ -23,6 +23,7 @@ impl Distro {
             .iter()
             .find_map(|v| std::env::var(v).ok().filter(|n| !n.is_empty()));
         let conf = read_inside(root, "etc/wsl.conf").unwrap_or_default();
+        let conf = String::from_utf8_lossy(&conf);
         Distro { name, drives: drive_mounts(&conf) }
     }
 
@@ -82,23 +83,32 @@ impl Distro {
     }
 }
 
-/// Reads a file of another root, whose symbolic links are meant to be followed there.
-fn read_inside(root: &str, path: &str) -> Result<String> {
+/// Opens a file of another root, whose symbolic links are meant to be followed there.
+pub fn open_inside(root: &str, path: &str) -> Result<File> {
     let root = File::open(root)?;
     let path = CString::new(path)?;
     // SAFETY: all fields of the structure are numbers.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_RDONLY | libc::O_CLOEXEC) as u64;
+    how.flags = (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK) as u64;
     how.resolve = libc::RESOLVE_IN_ROOT;
     let size = size_of_val(&how);
     let fd = unsafe { libc::syscall(libc::SYS_openat2, root.as_raw_fd(), path.as_ptr(), &raw const how, size) };
     if fd < 0 {
         return Err(Error::last_os_error());
     }
-    let mut text = String::new();
     // SAFETY: the kernel has just given us this descriptor.
-    unsafe { File::from_raw_fd(fd as i32) }.read_to_string(&mut text)?;
-    Ok(text)
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+pub fn read_inside(root: &str, path: &str) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 8 << 20;
+    let file = open_inside(root, path)?;
+    if !file.metadata()?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut data = Vec::new();
+    file.take(LIMIT).read_to_end(&mut data)?;
+    Ok(data)
 }
 
 /// `root` in the section `automount` of wsl.conf.
@@ -236,6 +246,6 @@ mod tests {
         std::os::unix::fs::symlink("/etc/real", dir.join("etc/wsl.conf")).unwrap();
         let text = read_inside(dir.to_str().unwrap(), "etc/wsl.conf");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(text.unwrap(), "inside");
+        assert_eq!(text.unwrap(), b"inside");
     }
 }
