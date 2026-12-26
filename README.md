@@ -8,6 +8,19 @@ system distro that you point WSL to; your own distributions stay as they are.
 
 This is an independent project, not made or supported by Microsoft.
 
+## TL;DR
+
+Try it now, in any WSL 2 distribution that has [Nix](https://nixos.org/download/):
+
+```bash
+nix --extra-experimental-features 'nix-command flakes' run github:trchen1033/wslg-waylandnt#try
+```
+
+This builds the image, which takes a while the first time. It then asks before it closes
+your Linux GUI applications and takes the place of the running WSLg. Nothing is installed
+and no settings change: `wsl --shutdown` brings the old WSLg back. To keep it, see
+[Install](#install).
+
 ## Why
 
 WSLg runs a complete Linux desktop compositor, Weston, and shows its windows on Windows
@@ -70,15 +83,11 @@ Docker out, set `containers` to `false` in `nix/system-distro.nix`.
 
 ## Try
 
-This runs the image in place of the installed WSLg until the next `wsl --shutdown`,
-without changing any settings. It closes all Linux GUI applications.
+The command at the top also works in a checkout, with your changes, as `run .#try`. It
+can replace an earlier try, so there is no need to restart WSL for each build. With
+`-- --check` after it, it only tells whether it would work.
 
-```bash
-nix --extra-experimental-features 'nix-command flakes' run .#try
-```
-
-Without Nix, unpack a release and run `sh try.sh` in the folder. With `--check`, it only
-tells whether it would work.
+Without Nix, unpack a release later than 0.0.2, and run `sh try.sh` in the folder.
 
 ## Install
 
