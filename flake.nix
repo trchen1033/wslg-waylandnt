@@ -26,7 +26,7 @@
             wireplumber-wslg = pkgs.wireplumber.override { pipewire = s.pipewire-wslg; };
             mesa-wslg = s.callPackage ./nix/mesa.nix { };
             xwayland-wslg = s.callPackage ./nix/xwayland.nix { };
-            xwayland-satellite-wslg = pkgs.xwayland-satellite.override { xwayland = s.xwayland-wslg; };
+            xwayland-satellite-wslg = s.callPackage ./nix/xwayland-satellite.nix { };
             docker-wslg = s.callPackage ./nix/docker.nix { };
             dwm-bridge = s.callPackage ./nix/dwm-bridge.nix { };
             wslgd = s.callPackage ./nix/wslgd.nix { };
