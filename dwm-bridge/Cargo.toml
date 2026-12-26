@@ -3,7 +3,7 @@ resolver = "2"
 members = ["proto", "compositor", "section-helper", "host"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 
 [profile.release]
 debug = 1
