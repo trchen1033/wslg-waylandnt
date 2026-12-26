@@ -10,8 +10,3 @@ Choose the zip file for your computer: `arm64` for Windows on Arm, `x64` for all
 
 WSL uses this image to start **all** distributions. If none starts any more, remove that
 line and run `wsl --shutdown` again.
-
-**The x64 image is untested.** It is built the same way, but nobody has booted it yet.
-
-The programs of others in the image are built from the sources and patches that `flake.lock`
-and `nix` name.

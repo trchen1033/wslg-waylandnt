@@ -64,8 +64,6 @@ nix --extra-experimental-features 'nix-command flakes' build
 `git add` new ones first. Other outputs are `.#system-distro` (the same as a tar
 archive), `.#wslgd` and `.#dwm-bridge`.
 
-The image for x86_64 has not been tested yet.
-
 Almost half of the image is Docker, for WSL containers (`wslc`). Those always use the
 `system.vhd` in the folder of WSL itself, never the one set in `.wslconfig`. To leave
 Docker out, set `containers` to `false` in `nix/system-distro.nix`.
