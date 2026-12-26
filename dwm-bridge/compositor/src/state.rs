@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, notifications::Notifications, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, constraint::Active, drag::Drag, host::Host, icons::{self, Icons}, notifications::Notifications, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -10,7 +10,7 @@ use smithay::{
     delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
     input::{
         keyboard::{FilterResult, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, RelativeMotionEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
@@ -44,6 +44,8 @@ use smithay::{
             CompositorClientState, CompositorHandler, CompositorState, TraversalAction,
         },
         cursor_shape::CursorShapeManagerState,
+        pointer_constraints::PointerConstraintsState,
+        relative_pointer::RelativePointerManagerState,
         fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
         output::{OutputHandler, OutputManagerState},
         selection::{
@@ -165,7 +167,7 @@ pub struct App {
     outputs: HashMap<u64, (Output, GlobalId)>,
     default_scale: f64,
     /// Toplevel with Win32 focus.
-    focus: Option<WinId>,
+    pub focus: Option<WinId>,
     /// Popups holding a grab, outermost first.
     grabs: Vec<WinId>,
     /// The seat knows too, but cannot be asked from within `focus_changed`.
@@ -173,6 +175,10 @@ pub struct App {
     text_field: Option<TextField>,
     /// Pointer position in root surface coordinates.
     pointer: (WinId, (i32, i32)),
+    /// Position of the surface below the pointer within its root surface.
+    pub pointer_offset: (i32, i32),
+    /// What keeps the pointer in place.
+    pub constraint: Option<Active>,
     last_click: Option<(WinId, (i32, i32))>,
     cursor_surface: Option<WlSurface>,
     /// Frame callbacks of surfaces that are not part of a window.
@@ -200,6 +206,8 @@ impl App {
         FractionalScaleManagerState::new::<App>(&dh);
         ViewporterState::new::<App>(&dh);
         CursorShapeManagerState::new::<App>(&dh);
+        PointerConstraintsState::new::<App>(&dh);
+        RelativePointerManagerState::new::<App>(&dh);
         XdgDecorationState::new::<App>(&dh);
         icons::offer_protocol(&dh);
         App {
@@ -217,6 +225,8 @@ impl App {
             notifications: None,
             typing: Default::default(),
             pointer: Default::default(),
+            pointer_offset: Default::default(),
+            constraint: None,
             last_click: None,
             keyboard_focus: None,
             seats,
@@ -410,9 +420,19 @@ impl App {
             }
             ToCompositor::DismissPopups => self.dismiss_popups(),
             ToCompositor::PointerMotion { win, x, y } => {
-                self.pointer_motion(win, (x, y));
+                if !self.pointer_locked() {
+                    self.pointer_motion(win, (x, y));
+                }
             }
+            // While it is locked, only something else can have come in front of it.
+            ToCompositor::PointerLeave if self.pointer_locked() => {}
             ToCompositor::PointerLeave => self.pointer_leave(),
+            ToCompositor::PointerRelative { dx, dy } => {
+                if self.constraint.is_some() {
+                    self.pointer_moved_by((dx as f64, dy as f64));
+                    pointer.frame(self);
+                }
+            }
             ToCompositor::DragEnter { win, x, y, contents } => self.windows_drag_enter(win, (x, y), contents),
             ToCompositor::DragLeave => {
                 self.pointer_leave();
@@ -530,11 +550,28 @@ impl App {
             (w, x, y) = (below, bx, by);
         }
         let (win, at) = (w.id, at(w, x, y));
+        // The host reports the movements of the mouse itself only if it has to.
+        let known = self.constraint.is_none() && self.pointer.0 == win && pointer.current_focus().is_some();
+        let from = pointer.current_location();
+        self.pointer_offset = under.as_ref().map(|u| u.1).unwrap_or_default();
         let under = under.map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
         self.pointer = (win, (at.0 as i32, at.1 as i32));
         let event = MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time: self.now() };
         pointer.motion(self, under, &event);
+        if known {
+            self.pointer_moved_by((at.0 - from.x, at.1 - from.y));
+        }
         pointer.frame(self);
+    }
+
+    fn pointer_moved_by(&mut self, (dx, dy): (f64, f64)) {
+        if (dx, dy) == (0., 0.) {
+            return;
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        let focus = pointer.current_focus().map(|s| (s, Default::default()));
+        let (delta, utime) = ((dx, dy).into(), self.start.elapsed().as_micros() as u64);
+        pointer.relative_motion(self, focus, &RelativeMotionEvent { delta, delta_unaccel: delta, utime });
     }
 
     /// Position of a window's client area within that of its toplevel.
@@ -645,7 +682,7 @@ impl App {
         }
     }
 
-    fn toplevel_of(&self, id: WinId) -> Option<WinId> {
+    pub fn toplevel_of(&self, id: WinId) -> Option<WinId> {
         let mut w = self.windows.get(&id)?;
         while let Role::Popup { .. } = w.role {
             w = self.windows.get(&self.parent_of(w)?)?;

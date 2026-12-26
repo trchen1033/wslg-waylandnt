@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 const MAX_HEADER: usize = 512 << 20; // What is on the clipboard is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -186,6 +186,11 @@ pub enum ToHost {
     /// payload, as for `Icon`.
     Notify { id: u32, notification: Notification },
     NotifyClose { id: u32 },
+    /// Keeps the pointer in a part of the client area, or where it is. From here on its
+    /// movements are also reported as `PointerRelative`.
+    ConstrainPointer { win: WinId, area: Option<Rect> },
+    /// Sets the pointer free, and may put it somewhere first.
+    ReleasePointer { to: Option<(WinId, f64, f64)> },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -298,6 +303,8 @@ pub enum ToCompositor {
     DismissPopups,
     PointerMotion { win: WinId, x: f64, y: f64 },
     PointerLeave,
+    /// From the mouse itself, in its own units and without acceleration.
+    PointerRelative { dx: i32, dy: i32 },
     /// evdev button code
     PointerButton { code: u32, pressed: bool },
     /// 120 units per wheel notch, Wayland sign convention.

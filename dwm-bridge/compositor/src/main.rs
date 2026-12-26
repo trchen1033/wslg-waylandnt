@@ -3,6 +3,7 @@
 
 mod audio;
 mod clipboard;
+mod constraint;
 mod drag;
 mod host;
 mod html;
@@ -326,6 +327,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
     }
 
     event_loop.run(None, &mut app, |app| {
+        app.sync_constraint();
         let _ = app.dh.flush_clients();
     })?;
     // The host exits by itself when the connection closes.

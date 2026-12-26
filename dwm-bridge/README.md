@@ -68,6 +68,13 @@ password fields never see the input method.
 **Keyboard layout.** The active Windows layout is read key by key and converted
 to an xkb keymap, including dead keys and AltGr.
 
+**Pointer lock.** Games and 3D programs can lock the pointer in place or keep it in a
+part of their window (`zwp_pointer_constraints_v1`), and get the movements of the mouse
+itself (`zwp_relative_pointer_v1`), which X11 ones do through Xwayland. Windows does the
+work, with `ClipCursor` and raw input, so these movements are free of pointer
+acceleration. Like in Windows games, it ends when the window loses the focus: Alt+Tab
+always works. An area that is not a rectangle is replaced by one that contains it.
+
 **Clipboard.** Text, files, HTML, rich text (RTF) and pictures, both ways. Text may
 have up to 16 million UTF-16 units (32 MB of UTF-8 from Linux). Linux applications
 are told what Windows has, but it is fetched only when one of them pastes. What is
@@ -213,7 +220,7 @@ needs another kind of pixel source; the rest stays the same.
 - Icons from themes other than hicolor, Adwaita and Breeze
 - In the notification area: X11 icons from before `StatusNotifierItem`, overlay icons, the
   mouse wheel, and pictures in menus
-- Touch, pen and pointer lock
+- Touch and pen
 - Rotated buffers (`wl_surface.set_buffer_transform`)
 - Protocols: dmabuf
 

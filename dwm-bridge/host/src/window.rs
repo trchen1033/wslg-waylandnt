@@ -35,6 +35,7 @@ use windows::Win32::UI::{
 
 mod drag;
 mod icon;
+mod pointer;
 mod toast;
 mod tray;
 
@@ -54,6 +55,9 @@ const WM_TRAY: u32 = WM_APP + 5;
 /// Test hook, for the window of the notification area: wParam is a notification, lParam a
 /// button of it, or -1 when it is dismissed.
 const WM_TEST_TOAST: u32 = WM_APP + 6;
+/// Test hook: wParam 1 moves the mouse by lParam, 0 returns the size of the area that the
+/// pointer is kept in.
+const WM_TEST_POINTER: u32 = WM_APP + 7;
 const TOPLEVEL_CLASS: PCWSTR = w!("WlBridgeToplevel");
 const POPUP_CLASS: PCWSTR = w!("WlBridgePopup");
 
@@ -109,6 +113,7 @@ struct App {
     monitors: RefCell<Vec<Monitor>>,
     drag: drag::Drag,
     tray: tray::Tray,
+    pointer: pointer::Pointer,
     toasts: toast::Toasts,
     toast_serial: Cell<u32>,
 }
@@ -245,6 +250,7 @@ pub fn run() -> Result<(), Error> {
             monitors: Default::default(),
             drag: Default::default(),
             tray: Default::default(),
+            pointer: Default::default(),
             toasts: Default::default(),
             toast_serial: Default::default(),
         }));
@@ -545,6 +551,8 @@ impl App {
                 }
             }
             ToHost::Notify { id, notification } => self.toast(id, notification, &payload)?,
+            ToHost::ConstrainPointer { win, area } => self.constrain_pointer(win, area),
+            ToHost::ReleasePointer { to } => self.release_pointer(to),
             ToHost::NotifyClose { id } => self.toasts.close(id, &self.out),
             // The reader thread has dealt with these.
             ToHost::AudioOpen { .. }
@@ -1003,6 +1011,7 @@ impl App {
             WM_INPUTLANGCHANGE => self.send(keyboard::keymap()),
             WM_SETFOCUS if w.toplevel => {
                 self.focus.set(Some(w.id));
+                self.clip_pointer();
                 let on = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } & 1 != 0;
                 self.send(ToCompositor::KeyboardFocus {
                     win: Some(w.id),
@@ -1016,6 +1025,7 @@ impl App {
             WM_KILLFOCUS if w.toplevel => {
                 self.ime.set_caret(hwnd, None);
                 self.focus.set(None);
+                self.clip_pointer();
                 self.keys.borrow_mut().clear();
                 self.send(ToCompositor::KeyboardFocus { win: None, caps: false, num: false });
                 self.configure(w);
@@ -1055,6 +1065,8 @@ impl App {
                 self.motion(w, lp);
                 return DONE;
             }
+            WM_INPUT => self.raw_input(lp),
+            WM_WINDOWPOSCHANGED => self.clip_pointer(),
             WM_MOUSELEAVE => {
                 self.pointer_inside.set(false);
                 if !self.drag.is_own() {
@@ -1091,6 +1103,7 @@ impl App {
                 let ok = self.ime.test_compose(hwnd, "にほんご", wp.0 == 2);
                 return Some(LRESULT(ok as isize));
             }
+            WM_TEST_POINTER if self.test_hooks.get() => return Some(LRESULT(self.test_pointer(wp.0, lp.0))),
             WM_TEST_CHECK_KEYS if self.test_hooks.get() => self.check_keys.set(true),
             WM_TEST_DRAG if self.test_hooks.get() => {
                 let app = APP.with(|a| *a.get().unwrap());

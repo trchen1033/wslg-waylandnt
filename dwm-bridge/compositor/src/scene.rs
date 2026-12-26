@@ -355,6 +355,11 @@ pub fn surface_at(root: &WlSurface, at: (f64, f64)) -> Option<(WlSurface, (i32, 
     found.into_inner()
 }
 
+/// Zero if it is not on the screen.
+pub fn size_of(surface: &WlSurface) -> (i32, i32) {
+    with_states(surface, |states| surf(states).borrow().dst)
+}
+
 pub fn cursor_image(surface: &WlSurface) -> Option<(ToHost, Vec<u8>)> {
     let ((w, h), _, pixels) = image(surface)?;
     with_states(surface, |states| {

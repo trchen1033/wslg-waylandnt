@@ -88,8 +88,9 @@ if command -v python3 > /dev/null; then
     for _ in $(seq 50); do $t | grep -q client && break; sleep 0.1; done; sleep 0.5
     check "icon from the application" "$($t | grep -c '"own icon"') $($t 0 icon small | tr 0-9 x) $(grep -c 'm=Icon.*\[48\]' "$tmp/log")" "1 xx 1"
     stop
+    pointer_lock
 else
-    echo "skip  icon from the application: python3 is not in PATH"
+    echo "skip  icon from the application, locked pointer: python3 is not in PATH"
 fi
 
 # Input methods in X11 applications. Inline mode must not hide the composition,
@@ -110,6 +111,28 @@ for f in xim no-xim; do
 done
 check "X11 composition stays in Windows" "$(grep -c ImePreedit "$tmp/log")" 0
 wait
+}
+
+# Part of the test above. The real pointer is never touched.
+pointer_lock() {
+RUST_LOG=dwm_bridge=trace timeout 20 out/dwm-bridge --test --no-xwayland python3 test-pointer.py >> "$tmp/pointer" 2> "$tmp/log" &
+for _ in $(seq 50); do $t | grep -q client && break; sleep 0.1; done; sleep 0.5
+$t 0 dpi 192; sleep 0.3
+said() { sleep 0.3; tr '\n' ' ' < "$tmp/pointer"; : > "$tmp/pointer"; }
+$t 0 move 40 40; sleep 0.2
+check "pointer is free without the keyboard" "$(said)$($t 0 area)" "0x0"
+$t 0 focus; sleep 0.2; $t 0 mouse 5 -3; $t 0 move 80 80
+check "locked pointer" "$(said)$($t 0 area)" "locked by 5 -3 1x1"
+$t 0 unfocus; sleep 0.2; $t 0 move 44 40
+check "free without the focus" "$(said)$($t 0 area)" "unlocked at 22 20 by 2 0 0x0"
+$t 0 focus; sleep 0.2; $t 0 click 44 40 # The release is at the old place, unlike in reality.
+check "area for the pointer" "$(sleep 0.3; sort "$tmp/pointer" | tr '\n' ' ')$($t 0 area)" "at 22 20 at 50 30 confined locked 200x80"
+: > "$tmp/pointer"
+$t 0 mouse 7 0; $t 0 move 60 60
+check "pointer in the area" "$(said)" "by 7 0 at 30 30 "
+$t 0 click 60 60; sleep 0.2; $t 0 move 62 60
+check "free after the area" "$(said)$($t 0 area)" "at 30 30 at 30 30 at 30 30 at 31 30 by 1 0 0x0"
+stop
 }
 
 # Clipboard. These windows live in a separate window station, which has its own
