@@ -15,6 +15,7 @@ mod scene;
 mod shm;
 mod state;
 mod text_input;
+mod touch;
 mod tray;
 mod typing;
 mod xim;

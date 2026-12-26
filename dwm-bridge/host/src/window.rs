@@ -37,6 +37,7 @@ mod drag;
 mod icon;
 mod pointer;
 mod toast;
+mod touch;
 mod tray;
 
 type Error = Box<dyn std::error::Error>;
@@ -58,6 +59,8 @@ const WM_TEST_TOAST: u32 = WM_APP + 6;
 /// Test hook: wParam 1 moves the mouse by lParam, 0 returns the size of the area that the
 /// pointer is kept in.
 const WM_TEST_POINTER: u32 = WM_APP + 7;
+/// Test hook: a finger or a pen, see `App::test_touch`.
+const WM_TEST_TOUCH: u32 = WM_APP + 8;
 const TOPLEVEL_CLASS: PCWSTR = w!("WlBridgeToplevel");
 const POPUP_CLASS: PCWSTR = w!("WlBridgePopup");
 
@@ -82,6 +85,8 @@ struct Win {
     /// Scene whose completion is withheld while minimized, so clients stop drawing.
     held: Cell<Option<u32>>,
     icon: icon::Icon,
+    /// Whether the application handles touch screens, and pens.
+    direct_input: Cell<(bool, bool)>,
 }
 
 struct App {
@@ -114,6 +119,7 @@ struct App {
     drag: drag::Drag,
     tray: tray::Tray,
     pointer: pointer::Pointer,
+    touch: touch::Touch,
     toasts: toast::Toasts,
     toast_serial: Cell<u32>,
 }
@@ -251,6 +257,7 @@ pub fn run() -> Result<(), Error> {
             drag: Default::default(),
             tray: Default::default(),
             pointer: Default::default(),
+            touch: Default::default(),
             toasts: Default::default(),
             toast_serial: Default::default(),
         }));
@@ -393,6 +400,7 @@ impl App {
                 self.no_activate.set(no_activate);
                 self.test_hooks.set(test_hooks);
                 self.check_keys.set(!test_hooks);
+                self.send_digitizers();
             }
             ToHost::SharedMemory { name, size } => {
                 *self.shm.borrow_mut() = Some(SharedMemory::open(&self.vm_id, &name, size)?);
@@ -551,6 +559,11 @@ impl App {
                 }
             }
             ToHost::Notify { id, notification } => self.toast(id, notification, &payload)?,
+            ToHost::DirectInput { win, touch, pen } => {
+                if let Some(w) = self.win(win) {
+                    w.direct_input.set((touch, pen));
+                }
+            }
             ToHost::ConstrainPointer { win, area } => self.constrain_pointer(win, area),
             ToHost::ReleasePointer { to } => self.release_pointer(to),
             ToHost::NotifyClose { id } => self.toasts.close(id, &self.out),
@@ -619,6 +632,7 @@ impl App {
                 fullscreen: Default::default(),
                 held: Default::default(),
                 icon: Default::default(),
+                direct_input: Default::default(),
             });
             self.wins.borrow_mut().insert(id, win.clone());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, id as isize);
@@ -631,6 +645,7 @@ impl App {
                     win.icon.set(&win, p.icon.images());
                 }
                 self.configure(&win);
+                self.send_digitizers();
             }
         }
         Ok(())
@@ -826,6 +841,9 @@ impl App {
     /// snapping and drag-to-maximize work.
     fn start_move(&self, id: WinId, hit: u32) {
         let Some(w) = self.win(id) else { return };
+        if self.move_by_touch(&w, hit) {
+            return;
+        }
         self.release_buttons();
         unsafe {
             let _ = ReleaseCapture();
@@ -924,6 +942,9 @@ impl App {
             || (WM_IME_STARTCOMPOSITION..=WM_IME_COMPOSITION).contains(&msg)
         {
             return self.ime.message(hwnd, msg, wp, lp, &|m| self.send(m));
+        }
+        if (WM_POINTERUPDATE..=WM_POINTERCAPTURECHANGED).contains(&msg) || msg == touch::WM_TABLET_QUERYSYSTEMGESTURESTATUS {
+            return self.pointer_message(w, msg, wp);
         }
         match msg {
             WM_ERASEBKGND => return Some(LRESULT(1)),
@@ -1104,6 +1125,8 @@ impl App {
                 return Some(LRESULT(ok as isize));
             }
             WM_TEST_POINTER if self.test_hooks.get() => return Some(LRESULT(self.test_pointer(wp.0, lp.0))),
+            WM_DEVICECHANGE => self.send_digitizers(),
+            WM_TEST_TOUCH if self.test_hooks.get() => self.test_touch(w, wp.0, lp.0),
             WM_TEST_CHECK_KEYS if self.test_hooks.get() => self.check_keys.set(true),
             WM_TEST_DRAG if self.test_hooks.get() => {
                 let app = APP.with(|a| *a.get().unwrap());

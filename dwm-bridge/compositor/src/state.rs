@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, constraint::Active, drag::Drag, host::Host, icons::{self, Icons}, notifications::Notifications, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, constraint::Active, drag::Drag, host::Host, icons::{self, Icons}, notifications::Notifications, paths::Distro, scene, shm::Arena, text_input::TextInputs, touch::Touch, tray::Tray, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -64,7 +64,7 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
-        tablet_manager::TabletSeatHandler,
+        tablet_manager::TabletManagerState,
         viewporter::ViewporterState,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
@@ -91,7 +91,7 @@ pub struct Window {
     pub id: WinId,
     pub role: Role,
     /// The window exists on the Windows side.
-    created: bool,
+    pub created: bool,
     /// It has shown something. Clients may attach a null buffer before that,
     /// which does not count as closing the window.
     mapped: bool,
@@ -105,6 +105,8 @@ pub struct Window {
     decoration: Option<bool>,
     native: bool,
     pub crop: Rect,
+    /// Whether the application handles touch screens, and pens.
+    pub direct_input: (bool, bool),
     limits: ((i32, i32), (i32, i32)),
     origin: (i32, i32),
     /// Number of the latest search for its icon.
@@ -179,10 +181,19 @@ pub struct App {
     pub pointer_offset: (i32, i32),
     /// What keeps the pointer in place.
     pub constraint: Option<Active>,
+    pub touch: Touch,
     last_click: Option<(WinId, (i32, i32))>,
     cursor_surface: Option<WlSurface>,
     /// Frame callbacks of surfaces that are not part of a window.
     loose_callbacks: Vec<WlCallback>,
+}
+
+pub struct Hit {
+    pub win: WinId,
+    /// In coordinates of the root surface
+    pub at: (f64, f64),
+    /// With its position in the root surface
+    pub under: Option<(WlSurface, (i32, i32))>,
 }
 
 impl App {
@@ -208,6 +219,7 @@ impl App {
         CursorShapeManagerState::new::<App>(&dh);
         PointerConstraintsState::new::<App>(&dh);
         RelativePointerManagerState::new::<App>(&dh);
+        TabletManagerState::new::<App>(&dh);
         XdgDecorationState::new::<App>(&dh);
         icons::offer_protocol(&dh);
         App {
@@ -227,6 +239,7 @@ impl App {
             pointer: Default::default(),
             pointer_offset: Default::default(),
             constraint: None,
+            touch: Default::default(),
             last_click: None,
             keyboard_focus: None,
             seats,
@@ -285,6 +298,7 @@ impl App {
             decoration: None,
             native: true,
             crop: Default::default(),
+                direct_input: Default::default(),
             limits: Default::default(),
             origin: Default::default(),
             icon: 0,
@@ -462,7 +476,15 @@ impl App {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            ToCompositor::Digitizers { touch, pen } => self.digitizers_changed(touch, pen),
+            ToCompositor::Touch { win, id, x, y, phase } => self.finger(win, id, (x, y), phase),
+            ToCompositor::TouchCancel => self.touch_cancel(),
+            ToCompositor::Pen { win, state } => self.pen(win, state),
+            ToCompositor::PenLeave => self.pen_leave(),
             ToCompositor::KeyboardFocus { win, caps, num } => {
+                if let Some(win) = win {
+                    self.update_direct_input(win);
+                }
                 self.focus = win;
                 if win.is_none() {
                     self.dismiss_popups();
@@ -519,12 +541,10 @@ impl App {
         }
     }
 
-    pub fn pointer_motion(&mut self, win: WinId, (mut x, mut y): (f64, f64)) {
-        let Some(mut w) = self.windows.get(&win) else { return };
+    /// Finds out what is at a position in the client area of a window.
+    pub fn hit(&self, win: WinId, (mut x, mut y): (f64, f64), held: bool) -> Option<Hit> {
+        let mut w = self.windows.get(&win)?;
         let at = |w: &Window, x, y| (x + w.crop.x as f64, y + w.crop.y as f64);
-        let pointer = self.seat.get_pointer().unwrap();
-        // While a button is held, positions stay relative to where it went down.
-        let held = pointer.is_grabbed() && !self.drag.active;
         if !held {
             // Windows reports the window that has the capture. A menu that opened
             // since then gets the pointer nevertheless, see `grab`.
@@ -549,7 +569,14 @@ impl App {
         if under.is_some() {
             (w, x, y) = (below, bx, by);
         }
-        let (win, at) = (w.id, at(w, x, y));
+        Some(Hit { win: w.id, at: at(w, x, y), under })
+    }
+
+    pub fn pointer_motion(&mut self, win: WinId, at: (f64, f64)) {
+        let pointer = self.seat.get_pointer().unwrap();
+        // While a button is held, positions stay relative to where it went down.
+        let held = pointer.is_grabbed() && !self.drag.active;
+        let Some(Hit { win, at, under }) = self.hit(win, at, held) else { return };
         // The host reports the movements of the mouse itself only if it has to.
         let known = self.constraint.is_none() && self.pointer.0 == win && pointer.current_focus().is_some();
         let from = pointer.current_location();
@@ -564,6 +591,14 @@ impl App {
         pointer.frame(self);
     }
 
+    /// For what follows from a click, other than the click itself.
+    pub fn clicked(&mut self, win: WinId, at: (f64, f64)) {
+        if let Some(hit) = self.hit(win, at, false) {
+            self.last_click = Some((hit.win, (hit.at.0 as i32, hit.at.1 as i32)));
+            self.sync_text_input();
+        }
+    }
+
     fn pointer_moved_by(&mut self, (dx, dy): (f64, f64)) {
         if (dx, dy) == (0., 0.) {
             return;
@@ -575,7 +610,7 @@ impl App {
     }
 
     /// Position of a window's client area within that of its toplevel.
-    fn origin_of<'a>(&'a self, mut w: &'a Window) -> (i32, i32) {
+    pub fn origin_of<'a>(&'a self, mut w: &'a Window) -> (i32, i32) {
         let (mut x, mut y) = (0, 0);
         while let Role::Popup { .. } = w.role {
             (x, y) = (x + w.origin.0, y + w.origin.1);
@@ -791,6 +826,7 @@ impl App {
                     self.send_title(&t, id);
                     self.send_app_id(&t, id);
                     self.update_icon(id);
+                    self.update_direct_input(id);
                 }
             }
             Role::Popup { surface: popup, positioner, .. } if !mapped => {
@@ -844,6 +880,7 @@ impl App {
                 self.host.send(ToHost::MovePopup { win: id, x, y });
             }
             w.origin = (x, y);
+            self.update_direct_input(id);
         } else {
             // A client that insets its geometry draws its own shadow, and so
             // its own title bar; others would be left with no frame at all.
@@ -930,6 +967,7 @@ impl App {
             self.host.send(ToHost::CreateToplevel { win: id, parent });
             self.send_title(t, id);
             self.send_app_id(t, id);
+            self.update_direct_input(id);
         }
         self.host.send(ToHost::State { win: id, req });
     }
@@ -1209,7 +1247,6 @@ impl SeatHandler for App {
         }
     }
 }
-impl TabletSeatHandler for App {}
 impl SelectionHandler for App {
     type SelectionUserData = ();
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, seat: Seat<Self>) {

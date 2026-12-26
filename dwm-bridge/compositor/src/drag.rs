@@ -135,6 +135,9 @@ impl App {
 
 impl ClientDndGrabHandler for App {
     fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _: Seat<Self>) {
+        if self.touch.in_use() {
+            return; // Windows can only continue what began with the mouse.
+        }
         self.drag.generation += 1;
         self.drag.active = true;
         self.drag.accepted = true;

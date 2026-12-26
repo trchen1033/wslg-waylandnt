@@ -314,6 +314,13 @@ mod win {
                     let size = SendMessageW(h, WM_APP + 7, Some(WPARAM(0)), None).0;
                     println!("{}x{}", size >> 16, size & 0xffff);
                 }
+                // A finger: 0 down, 1 move, 2 up, 3 cancel; its number, X, Y
+                "touch" => post(WM_APP + 8, (num(2) | num(3) << 8) as usize, at(num(4), num(5))),
+                // A pen: X, Y, contact|button|eraser as 1|2|4, pressure from 0 to 1024
+                "pen" => post(WM_APP + 8, 4 | (num(4) as usize) << 16 | (num(5) as usize) << 32, at(num(2), num(3))),
+                "penleave" => post(WM_APP + 8, 5, 0),
+                // What the computer has: 1 a touch screen, 2 a pen
+                "digitizers" => post(WM_APP + 8, 6, num(2) as isize),
                 "press" => post(WM_LBUTTONDOWN, 1, at(num(2), num(3))),
                 "release" => post(WM_LBUTTONUP, 0, at(num(2), num(3))),
                 "click" => {

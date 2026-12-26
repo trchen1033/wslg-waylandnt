@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 const MAX_HEADER: usize = 512 << 20; // What is on the clipboard is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -186,6 +186,9 @@ pub enum ToHost {
     /// payload, as for `Icon`.
     Notify { id: u32, notification: Notification },
     NotifyClose { id: u32 },
+    /// What the application of a window can handle. For anything else Windows should act as
+    /// if it was the mouse, which is also how it starts.
+    DirectInput { win: WinId, touch: bool, pen: bool },
     /// Keeps the pointer in a part of the client area, or where it is. From here on its
     /// movements are also reported as `PointerRelative`.
     ConstrainPointer { win: WinId, area: Option<Rect> },
@@ -290,6 +293,28 @@ pub struct Configure {
     pub bounds: Rect,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub struct PenState {
+    pub x: f64,
+    pub y: f64,
+    /// 0 to 1
+    pub pressure: f64,
+    /// In degrees, to the right and towards the user.
+    pub tilt: (f64, f64),
+    /// It touches the surface.
+    pub contact: bool,
+    /// The button on its side
+    pub barrel: bool,
+    pub eraser: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum ToCompositor {
     Hello { version: u32, token: String },
@@ -309,6 +334,15 @@ pub enum ToCompositor {
     PointerButton { code: u32, pressed: bool },
     /// 120 units per wheel notch, Wayland sign convention.
     PointerAxis { horizontal: i32, vertical: i32 },
+    /// Whether there is a touch screen, or a pen. Initially there is nothing.
+    Digitizers { touch: bool, pen: bool },
+    /// `id` stays the same while that finger is down.
+    Touch { win: WinId, id: u32, x: f64, y: f64, phase: TouchPhase },
+    /// Forget about all fingers.
+    TouchCancel,
+    Pen { win: WinId, state: PenState },
+    /// It is too far away, or elsewhere.
+    PenLeave,
     KeyboardFocus { win: Option<WinId>, caps: bool, num: bool },
     /// evdev key code
     Key { code: u16, pressed: bool },

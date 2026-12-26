@@ -89,8 +89,9 @@ if command -v python3 > /dev/null; then
     check "icon from the application" "$($t | grep -c '"own icon"') $($t 0 icon small | tr 0-9 x) $(grep -c 'm=Icon.*\[48\]' "$tmp/log")" "1 xx 1"
     stop
     pointer_lock
+    touch_and_pen
 else
-    echo "skip  icon from the application, locked pointer: python3 is not in PATH"
+    echo "skip  icon from the application, locked pointer, touch: python3 is not in PATH"
 fi
 
 # Input methods in X11 applications. Inline mode must not hide the composition,
@@ -132,6 +133,29 @@ $t 0 mouse 7 0; $t 0 move 60 60
 check "pointer in the area" "$(said)" "by 7 0 at 30 30 "
 $t 0 click 60 60; sleep 0.2; $t 0 move 62 60
 check "free after the area" "$(said)$($t 0 area)" "at 30 30 at 30 30 at 30 30 at 31 30 by 1 0 0x0"
+stop
+}
+
+# Part of the same test, without a real finger or pen.
+touch_and_pen() {
+RUST_LOG=dwm_bridge=trace timeout 20 out/dwm-bridge --test --no-xwayland python3 test-touch.py >> "$tmp/touch" 2> "$tmp/log" &
+for _ in $(seq 50); do $t | grep -q client && break; sleep 0.1; done; sleep 0.5
+$t 0 dpi 192; $t 0 focus; sleep 0.3
+said() { sleep 0.3; tr '\n' ' ' < "$tmp/touch"; : > "$tmp/touch"; }
+$t 0 touch 0 7 40 40; $t 0 pen 40 40 0 0
+check "no touch or pen" "$(said)$(grep -c DirectInput "$tmp/log")" 0
+$t 0 digitizers 3; sleep 1.3
+check "touch and pen appear" "$(said)$(grep -c 'DirectInput { win: 1, touch: true, pen: true' "$tmp/log")" "tablet 1"
+$t 0 touch 0 7 40 40; $t 0 touch 0 9 80 60; $t 0 touch 1 9 82 60; $t 0 touch 2 7 40 40; $t 0 touch 0 12 20 20; $t 0 touch 3 0 0 0
+check "touch" "$(said)" "down0 20 20 down1 40 30 move1 41 30 up0 down0 10 10 move1 41 30 move0 10 10 cancel "
+$t 0 pen 20 40 0 0; $t 0 pen 21 40 1 512; $t 0 pen 24 40 0 0; $t 0 pen 24 40 2 0; $t 0 pen 24 40 0 0; $t 0 penleave
+check "pen" "$(said)" "pen in pen at 10 20 pen at 10 20 pen pressure 0 pen tilt 30 -10 pen at 10.5 20 pen pressure 32768 pen tilt 30 -10 pen down \
+pen at 12 20 pen pressure 0 pen tilt 30 -10 pen up pen at 12 20 pen pressure 0 pen tilt 30 -10 pen button 331 1 pen at 12 20 pen pressure 0 pen tilt 30 -10 \
+pen button 331 0 pen out "
+$t 0 pen 20 40 1 1024; $t 0 pen 20 40 5 1024
+check "pen is turned around" "$(said | grep -o '[a-z]* \(in\|out\|down\|up\)' | tr '\n' ' ')" "pen in pen down pen up pen out eraser in eraser down "
+$t 0 digitizers 0; sleep 0.3
+check "touch and pen disappear" "$(said)$(grep -c 'DirectInput { win: 1, touch: false, pen: false' "$tmp/log")" "eraser up eraser out 1"
 stop
 }
 
