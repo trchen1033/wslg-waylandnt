@@ -9,7 +9,11 @@
   };
 
   outputs =
-    { self, nixpkgs, rust-overlay }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
       forAllSystems =
         f:
@@ -35,10 +39,17 @@
               date = self.lastModifiedDate;
             };
             vhd = s.callPackage ./nix/vhd.nix { };
+            try = s.callPackage ./nix/try.nix { };
           });
         in
         {
-          inherit (scope) dwm-bridge wslgd system-distro vhd;
+          inherit (scope)
+            dwm-bridge
+            wslgd
+            system-distro
+            vhd
+            try
+            ;
           default = scope.vhd;
         }
       );

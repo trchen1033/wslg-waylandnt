@@ -68,6 +68,18 @@ Almost half of the image is Docker, for WSL containers (`wslc`). Those always us
 `system.vhd` in the folder of WSL itself, never the one set in `.wslconfig`. To leave
 Docker out, set `containers` to `false` in `nix/system-distro.nix`.
 
+## Try
+
+This runs the image in place of the installed WSLg until the next `wsl --shutdown`,
+without changing any settings. It closes all Linux GUI applications.
+
+```bash
+nix --extra-experimental-features 'nix-command flakes' run .#try
+```
+
+Without Nix, unpack a release and run `sh try.sh` in the folder. With `--check`, it only
+tells whether it would work.
+
 ## Install
 
 Copy the image to Windows (built, or from the releases), and name it in `C:\Users\<you>\.wslconfig`:

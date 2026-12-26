@@ -56,7 +56,7 @@ jobs:
           mkdir assets
           # Files from the Nix store are read-only, which would stay so on Windows.
           install -m644 result "system_$ARCH.vhd"
-          zip -9 "assets/$name.zip" "system_$ARCH.vhd" LICENSE
+          zip -9 "assets/$name.zip" "system_$ARCH.vhd" try.sh LICENSE
           cd assets
           sha256sum -- * | tee "$name.sha256"
           ls -l
