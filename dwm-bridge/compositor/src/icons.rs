@@ -12,18 +12,24 @@ use crate::{
 use bridge_proto::{ToHost, WinId};
 use resvg::{tiny_skia, usvg};
 use smithay::{
-    delegate_xdg_toplevel_icon,
     reexports::{
-        calloop::channel, wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel,
-        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+        calloop::channel,
+        wayland_protocols::xdg::toplevel_icon::v1::server::{
+            xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1},
+            xdg_toplevel_icon_v1::{self, XdgToplevelIconV1},
+        },
+        wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource},
     },
-    wayland::{
-        compositor::with_states,
-        shell::xdg::XdgToplevelSurfaceData,
-        xdg_toplevel_icon::{ToplevelIconCachedState, XdgToplevelIconHandler},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use std::{
+    collections::HashMap,
+    os::fd::AsRawFd,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
     },
 };
-use std::{collections::HashMap, os::fd::AsRawFd};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{
@@ -37,6 +43,7 @@ const SIZES: [u32; 11] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 96, 128];
 const LARGEST: u32 = 1024;
 
 /// A square one, in premultiplied BGRA.
+#[derive(Clone)]
 pub struct Image {
     size: u32,
     pixels: Vec<u8>,
@@ -73,19 +80,9 @@ impl App {
         let Some(w) = self.windows.get(&win) else { return };
         let Role::Toplevel(t) = &w.role else { return };
         let surface = t.wl_surface().clone();
-        let (icon, images, app_id) = with_states(&surface, |s| {
-            let mut state = s.cached_state.get::<ToplevelIconCachedState>();
-            let state = state.current();
-            let images: Vec<_> = state
-                .buffers()
-                .iter()
-                .filter_map(|(buffer, _)| scene::buffer_pixels(buffer))
-                .filter(|((w, h), _)| w == h && *w as u32 <= LARGEST)
-                .map(|((w, _), pixels)| Image { size: w as u32, pixels })
-                .collect();
-            let app_id =
-                s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone());
-            (state.icon_name().map(String::from), images, app_id)
+        let Given { name: icon, images } = w.own_icon.clone();
+        let app_id = with_states(&surface, |s| {
+            s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())
         });
         self.icons.generation += 1;
         let generation = self.icons.generation;
@@ -118,15 +115,107 @@ impl App {
     }
 }
 
-impl XdgToplevelIconHandler for App {
-    fn set_icon(&mut self, _: XdgToplevel, surface: WlSurface) {
-        // Takes effect with the next commit.
-        if let Some(w) = self.window_of(&surface).and_then(|id| self.windows.get_mut(&id)) {
-            w.new_icon = true;
+/// What an application has said about the icon of a window.
+#[derive(Default, Clone)]
+pub struct Given {
+    name: Option<String>,
+    images: Vec<Image>,
+}
+
+/// An icon that is being put together. Frozen once a window has it.
+#[derive(Default)]
+pub struct Draft {
+    icon: Mutex<Given>,
+    used: AtomicBool,
+}
+
+/// Smithay has this protocol too. But version 0.7.1 keeps watching the buffers of an
+/// icon that is gone, and disconnects clients that then destroy them, such as Qt.
+pub fn offer_protocol(dh: &DisplayHandle) {
+    dh.create_global::<App, XdgToplevelIconManagerV1, _>(1, ());
+}
+
+impl GlobalDispatch<XdgToplevelIconManagerV1, ()> for App {
+    fn bind(
+        _: &mut App,
+        _: &DisplayHandle,
+        _: &Client,
+        manager: New<XdgToplevelIconManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, App>,
+    ) {
+        let manager = init.init(manager, ());
+        [16, 32, 64].into_iter().for_each(|size| manager.icon_size(size));
+        manager.done();
+    }
+}
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for App {
+    fn request(
+        app: &mut App,
+        _: &Client,
+        _: &XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, App>,
+    ) {
+        use xdg_toplevel_icon_manager_v1::Request;
+        match request {
+            Request::CreateIcon { id } => drop(init.init(id, Draft::default())),
+            Request::SetIcon { toplevel, icon } => {
+                let draft = icon.as_ref().and_then(|i| i.data::<Draft>());
+                let given = draft.map(|d| {
+                    d.used.store(true, Ordering::Relaxed);
+                    d.icon.lock().unwrap().clone()
+                });
+                let surface = app.xdg.get_toplevel(&toplevel).map(|t| t.wl_surface().clone());
+                let win = surface.and_then(|s| app.window_of(&s));
+                if let Some(w) = win.and_then(|id| app.windows.get_mut(&id)) {
+                    // Takes effect with the next commit.
+                    w.new_icon = Some(given.unwrap_or_default());
+                }
+            }
+            _ => {}
         }
     }
 }
-delegate_xdg_toplevel_icon!(App);
+
+impl Dispatch<XdgToplevelIconV1, Draft> for App {
+    fn request(
+        _: &mut App,
+        _: &Client,
+        icon: &XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        draft: &Draft,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, App>,
+    ) {
+        use xdg_toplevel_icon_v1::{Error, Request};
+        if matches!(request, Request::Destroy) {
+            return;
+        }
+        if draft.used.load(Ordering::Relaxed) {
+            return icon.post_error(Error::Immutable, "the icon belongs to a window already");
+        }
+        let mut given = draft.icon.lock().unwrap();
+        match request {
+            Request::SetName { icon_name } => given.name = Some(icon_name),
+            // Whether it is meant for another scale does not matter, only its size does.
+            Request::AddBuffer { buffer, .. } => match scene::buffer_pixels(&buffer) {
+                Some(((w, h), pixels)) if w == h => {
+                    let size = w as u32;
+                    given.images.retain(|i| i.size != size);
+                    if (1..=LARGEST).contains(&size) {
+                        given.images.push(Image { size, pixels });
+                    }
+                }
+                _ => icon.post_error(Error::InvalidBuffer, "not a square in shared memory"),
+            },
+            _ => {}
+        }
+    }
+}
 
 impl Search {
     fn run(self, distro: &str) -> Vec<Image> {
@@ -140,7 +229,8 @@ impl Search {
         }
         let (env, program) = pid.map(process).unwrap_or_default();
         let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
-        let dirs = data_dirs(&env, program.as_deref(), exe.as_ref().and_then(|e| e.to_str()));
+        let mut dirs = data_dirs(&env, program.as_deref(), exe.as_ref().and_then(|e| e.to_str()));
+        dirs.extend(nixos_profiles(distro));
         // The application may be in a container, and see other files than we do.
         let roots = pid.map(|p| format!("/proc/{p}/root")).into_iter().chain([distro.to_string()]);
         let program = program.as_deref().and_then(|p| p.rsplit('/').next());
@@ -166,6 +256,13 @@ fn process(pid: i32) -> (HashMap<String, String>, Option<String>) {
     (env, read("cmdline").into_iter().next().filter(|p| !p.is_empty()))
 }
 
+/// What users of NixOS have for themselves.
+fn nixos_profiles(root: &str) -> Vec<String> {
+    let all = "/etc/profiles/per-user";
+    let users = Files { root, dirs: &[] }.list(all);
+    users.iter().map(|user| format!("{all}/{user}/share")).collect()
+}
+
 /// Folders with `applications` and `icons`, best first.
 fn data_dirs(env: &HashMap<String, String>, program: Option<&str>, exe: Option<&str>) -> Vec<String> {
     let var = |name: &str| env.get(name).map(String::as_str).filter(|v| !v.is_empty());
@@ -188,6 +285,8 @@ fn data_dirs(env: &HashMap<String, String>, program: Option<&str>, exe: Option<&
             "/var/lib/flatpak/exports/share",
             "/var/lib/snapd/desktop",
             "/run/current-system/sw/share",
+            // The same, for the system distro, which does not see /run.
+            "/nix/var/nix/profiles/system/sw/share",
         ]
         .map(String::from),
     );

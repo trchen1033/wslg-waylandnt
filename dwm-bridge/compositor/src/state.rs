@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::Icons, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -64,7 +64,6 @@ use smithay::{
         shm::{ShmHandler, ShmState},
         tablet_manager::TabletSeatHandler,
         viewporter::ViewporterState,
-        xdg_toplevel_icon::XdgToplevelIconManager,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -108,8 +107,9 @@ pub struct Window {
     origin: (i32, i32),
     /// Number of the latest search for its icon.
     pub icon: u32,
-    /// The client has set another icon since the last commit.
-    pub new_icon: bool,
+    pub own_icon: icons::Given,
+    /// Set since the last commit.
+    pub new_icon: Option<icons::Given>,
     pub dirty: bool,
     /// Serial of the scene on its way to the screen; at most one at a time.
     in_flight: Option<u32>,
@@ -135,7 +135,7 @@ pub struct App {
     force_native: bool,
 
     compositor: CompositorState,
-    xdg: XdgShellState,
+    pub xdg: XdgShellState,
     shm: ShmState,
     seats: SeatState<App>,
     pub seat: Seat<App>,
@@ -199,8 +199,7 @@ impl App {
         ViewporterState::new::<App>(&dh);
         CursorShapeManagerState::new::<App>(&dh);
         XdgDecorationState::new::<App>(&dh);
-        let mut icon_sizes = XdgToplevelIconManager::new::<App>(&dh);
-        [16, 32, 64].iter().for_each(|size| icon_sizes.add_icon_size(*size));
+        icons::offer_protocol(&dh);
         App {
             compositor: CompositorState::new_v6::<App>(&dh),
             xdg: XdgShellState::new::<App>(&dh),
@@ -275,7 +274,8 @@ impl App {
             limits: Default::default(),
             origin: Default::default(),
             icon: 0,
-            new_icon: false,
+            own_icon: Default::default(),
+            new_icon: None,
             dirty: false,
             in_flight: None,
             callbacks: Vec::new(),
@@ -706,7 +706,7 @@ impl App {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.dirty = true;
         w.committed = w.acked;
-        let new_icon = std::mem::take(&mut w.new_icon) && w.created;
+        let new_icon = w.new_icon.take().map(|icon| w.own_icon = icon).is_some() && w.created;
         let surface = w.surface().clone();
         scene::take_buffers(&surface);
         let mapped = scene::has_content(&surface);

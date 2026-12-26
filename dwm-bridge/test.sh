@@ -68,6 +68,15 @@ $t 0 ime 2 > /dev/null; $t 0 enter; sleep 0.3
 check "inline commit, socket fallback" "$(cat "$tmp/typed")" にほんご
 stop
 
+if command -v python3 > /dev/null; then
+    RUST_LOG=dwm_bridge=trace timeout 20 out/dwm-bridge --test --no-xwayland python3 test-icon.py > "$tmp/log" 2>&1 &
+    for _ in $(seq 50); do $t | grep -q client && break; sleep 0.1; done; sleep 0.5
+    check "icon from the application" "$($t | grep -c '"own icon"') $($t 0 icon small | tr 0-9 x) $(grep -c 'm=Icon.*\[48\]' "$tmp/log")" "1 xx 1"
+    stop
+else
+    echo "skip  icon from the application: python3 is not in PATH"
+fi
+
 # Input methods in X11 applications. Inline mode must not hide the composition,
 # since they cannot show it.
 have_x11 || return
