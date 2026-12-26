@@ -25,21 +25,45 @@ mod win {
     use crate::{clipboard, private_desktop};
     use bridge_proto::Contents;
     use std::{thread::sleep, time::Duration};
-    use windows::core::{w, BOOL};
+    use windows::core::{w, BOOL, PWSTR};
     use windows::Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::DataExchange::GetClipboardSequenceNumber,
+        System::{
+            DataExchange::GetClipboardSequenceNumber,
+            LibraryLoader::GetModuleFileNameW,
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
         Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
+
+    /// Whether the window belongs to the wlhost.exe next to this program. Those
+    /// of the installed WSLg hold the user's work, and must not get our input.
+    unsafe fn is_ours(h: HWND) -> bool {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let (mut path, mut n) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(process);
+        let mut own = [0u16; 1024];
+        let own_len = GetModuleFileNameW(None, &mut own) as usize;
+        let folder = |p: &[u16]| {
+            let p = String::from_utf16_lossy(p).to_lowercase();
+            p.trim_start_matches(r"\\?\").rsplit_once('\\').map(|(f, _)| f.to_owned())
+        };
+        ok.is_ok() && folder(&path[..n as usize]) == folder(&own[..own_len])
+    }
 
     unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
         let mut name = [0u16; 64];
         let n = GetClassNameW(h, &mut name) as usize;
         // IsWindowVisible is always false in a window station without a display.
         let visible = GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
-        if String::from_utf16_lossy(&name[..n]).starts_with("WlBridge") && visible {
+        if String::from_utf16_lossy(&name[..n]).starts_with("WlBridge") && visible && is_ours(h) {
             (*(out.0 as *mut Vec<HWND>)).push(h);
         }
         true.into()
@@ -149,6 +173,8 @@ mod win {
                     post(WM_KEYUP, 13, 0x1C << 16 | 1 | 0xC000_0000);
                 }
                 "move" => post(WM_MOUSEMOVE, 0, at(num(2), num(3))),
+                "press" => post(WM_LBUTTONDOWN, 1, at(num(2), num(3))),
+                "release" => post(WM_LBUTTONUP, 0, at(num(2), num(3))),
                 "click" => {
                     post(WM_MOUSEMOVE, 0, at(num(2), num(3)));
                     post(WM_LBUTTONDOWN, 1, at(num(2), num(3)));

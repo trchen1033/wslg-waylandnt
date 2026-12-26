@@ -464,10 +464,25 @@ impl App {
     pub fn pointer_motion(&mut self, win: WinId, (mut x, mut y): (f64, f64)) {
         let Some(mut w) = self.windows.get(&win) else { return };
         let at = |w: &Window, x, y| (x + w.crop.x as f64, y + w.crop.y as f64);
+        let pointer = self.seat.get_pointer().unwrap();
+        // While a button is held, positions stay relative to where it went down.
+        let held = pointer.is_grabbed() && !self.drag.active;
+        if !held {
+            // Windows reports the window that has the capture. A menu that opened
+            // since then gets the pointer nevertheless, see `grab`.
+            let (ox, oy) = self.origin_of(w);
+            let hit = self.grabs.iter().rev().filter_map(|g| self.windows.get(g)).find_map(|g| {
+                let (gx, gy) = self.origin_of(g);
+                let (x, y) = (x + (ox - gx) as f64, y + (oy - gy) as f64);
+                let hit = g.created && self.toplevel_of(g.id) == self.toplevel_of(win);
+                (hit && scene::surface_at(g.surface(), at(g, x, y)).is_some()).then_some((g, x, y))
+            });
+            (w, x, y) = hit.unwrap_or((w, x, y));
+        }
         let mut under = scene::surface_at(w.surface(), at(w, x, y));
         // The shadow around a popup takes no input; what is below it does.
         let (mut below, mut bx, mut by) = (w, x, y);
-        while let (None, Role::Popup { .. }) = (&under, &below.role) {
+        while let (false, None, Role::Popup { .. }) = (held, &under, &below.role) {
             (bx, by) = (bx + below.origin.0 as f64, by + below.origin.1 as f64);
             let Some(parent) = self.parent_of(below).and_then(|p| self.windows.get(&p)) else { break };
             below = parent;
@@ -480,9 +495,19 @@ impl App {
         let under = under.map(|(s, (ox, oy))| (s, (ox as f64, oy as f64).into()));
         self.pointer = (win, (at.0 as i32, at.1 as i32));
         let event = MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time: self.now() };
-        let pointer = self.seat.get_pointer().unwrap();
         pointer.motion(self, under, &event);
         pointer.frame(self);
+    }
+
+    /// Position of a window's client area within that of its toplevel.
+    fn origin_of<'a>(&'a self, mut w: &'a Window) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        while let Role::Popup { .. } = w.role {
+            (x, y) = (x + w.origin.0, y + w.origin.1);
+            let Some(parent) = self.parent_of(w).and_then(|p| self.windows.get(&p)) else { break };
+            w = parent;
+        }
+        (x, y)
     }
 
     fn pointer_leave(&mut self) {
@@ -946,6 +971,13 @@ impl XdgShellHandler for App {
             if !std::mem::replace(grabbed, true) {
                 self.grabs.push(id);
             }
+        }
+        // The button that opened a menu may still be down, to be released on an
+        // item. It must not tie the pointer to the surface it was pressed on.
+        let pointer = self.seat.get_pointer().unwrap();
+        if pointer.is_grabbed() && !self.drag.active {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.now());
+            pointer.frame(self);
         }
         self.update_keyboard_focus();
     }

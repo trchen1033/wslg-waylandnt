@@ -44,7 +44,7 @@ pub struct Drag {
     /// Number of the latest drag of a client.
     generation: u32,
     /// The client's drag has not ended yet.
-    active: bool,
+    pub active: bool,
     /// The picture that follows the pointer, and its position relative to it.
     icon: Option<(WlSurface, (i32, i32))>,
     /// What was last dragged in from Windows. Clients fetch it after the drop.
