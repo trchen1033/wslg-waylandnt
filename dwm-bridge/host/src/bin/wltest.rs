@@ -239,6 +239,12 @@ mod win {
                     sleep(Duration::from_millis(60));
                     post(WM_LBUTTONUP, 0, at(num(2), num(3)));
                 }
+                "rclick" => {
+                    post(WM_MOUSEMOVE, 0, at(num(2), num(3)));
+                    post(WM_RBUTTONDOWN, 2, at(num(2), num(3)));
+                    sleep(Duration::from_millis(60));
+                    post(WM_RBUTTONUP, 0, at(num(2), num(3)));
+                }
                 // Holds the button and moves, which makes applications start a drag.
                 "pull" => {
                     post(WM_MOUSEMOVE, 0, at(num(2), num(3)));

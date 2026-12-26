@@ -1094,15 +1094,17 @@ impl App {
     }
 }
 
-/// This protocol lets the compositor decide, and the answer is Windows. X11
-/// windows are the exception: those that want no frame, such as splash screens,
-/// cannot be told otherwise.
+/// Windows draws the frame, unless the application asks to do so itself. Those that
+/// ask, such as Chromium with its tabs in the title bar, do not stop when told
+/// otherwise, and there would be two title bars.
 impl XdgDecorationHandler for App {
     fn new_decoration(&mut self, t: ToplevelSurface) {
         self.decorate(t, XdgMode::ServerSide);
     }
     fn request_mode(&mut self, t: ToplevelSurface, mode: XdgMode) {
-        let mode = if self.is_x11(t.wl_surface()) { mode } else { XdgMode::ServerSide };
+        // X11 windows without a frame, such as splash screens, never get one.
+        let forced = self.force_native && !self.is_x11(t.wl_surface());
+        let mode = if forced { XdgMode::ServerSide } else { mode };
         self.decorate(t, mode);
     }
     fn unset_mode(&mut self, t: ToplevelSurface) {

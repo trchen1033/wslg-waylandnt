@@ -42,9 +42,9 @@ Used like this, it runs as a normal user on both sides, next to an installed WSL
 
 ## How the main requirements map
 
-**Window decoration.** xdg-decoration clients are always told that decoration is
-server side, and get a standard Windows frame. Applications that draw their own
-header bar (GTK with `gtk_window_set_titlebar`, libadwaita) keep it. Their drawn
+**Window decoration.** Applications get a standard Windows frame, unless they ask to
+draw their own title bar (Chromium, GTK with `gtk_window_set_titlebar`, libadwaita).
+Those keep it. Their drawn
 shadow is cropped, and Windows supplies shadow, rounded corners, snap and resize
 borders. `--force-native-frame` gives those a Windows title bar as well.
 
