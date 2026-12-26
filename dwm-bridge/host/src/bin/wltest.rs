@@ -37,7 +37,7 @@ mod win {
             },
         },
         Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     };
 
     /// Whether the window belongs to the wlhost.exe next to this program. Those
@@ -56,6 +56,44 @@ mod win {
             p.trim_start_matches(r"\\?\").rsplit_once('\\').map(|(f, _)| f.to_owned())
         };
         ok.is_ok() && folder(&path[..n as usize]) == folder(&own[..own_len])
+    }
+
+    unsafe extern "system" fn find_tray(h: HWND, out: LPARAM) -> BOOL {
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(h, &mut name) as usize;
+        let found = String::from_utf16_lossy(&name[..n]) == "WlBridgeTray" && is_ours(h);
+        if found {
+            *(out.0 as *mut HWND) = h;
+        }
+        (!found).into()
+    }
+
+    /// What Explorer does for an icon in the notification area.
+    /// ID shown: whether there is one; ID left|middle|right; ID key VK: for its menu
+    unsafe fn tray(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+        let mut h = HWND::default();
+        let _ = EnumWindows(Some(find_tray), LPARAM(&raw mut h as isize));
+        let id: u16 = args[0].parse()?;
+        let post = |m, w: usize, l: isize| PostMessageW(Some(h), m, WPARAM(w), LPARAM(l));
+        let event = match args[1].as_str() {
+            "shown" => {
+                let size = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+                let icon = NOTIFYICONIDENTIFIER { cbSize: size, hWnd: h, uID: id as u32, ..Default::default() };
+                println!("{}", !h.is_invalid() && Shell_NotifyIconGetRect(&icon).is_ok());
+                return Ok(());
+            }
+            _ if h.is_invalid() => return Err("no window for the notification area".into()),
+            "key" => {
+                let key: usize = args[2].parse()?;
+                post(WM_KEYDOWN, key, 1)?;
+                return Ok(post(WM_KEYUP, key, 1)?);
+            }
+            "left" => NIN_SELECT,
+            "middle" => WM_MBUTTONUP,
+            _ => WM_CONTEXTMENU,
+        };
+        const WM_TRAY: u32 = WM_APP + 5;
+        Ok(post(WM_TRAY, 200 << 16 | 100, (id as isize) << 16 | event as isize)?)
     }
 
     unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
@@ -100,6 +138,9 @@ mod win {
                 return Ok(());
             }
             _ => {}
+        }
+        if args.first().is_some_and(|a| a == "tray") {
+            return unsafe { tray(&args[1..]) };
         }
         let num = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         unsafe {

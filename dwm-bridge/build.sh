@@ -32,7 +32,7 @@ install -m755 "target/$win/release/wlhost.exe" "target/$win/release/wltest.exe" 
 if [ "${1:-}" = host ]; then exit; fi
 RUSTFLAGS="-C linker=rust-lld -C target-feature=+crt-static" \
     cargo build --release --target "$musl" -p section-helper
-cargo build --release -p dwm-bridge
+cargo build --release -p dwm-bridge --bins --examples
 
 install -m755 target/release/dwm-bridge "target/$musl/release/section-helper" out/
 ls -lh out

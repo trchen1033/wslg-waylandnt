@@ -12,6 +12,7 @@ mod scene;
 mod shm;
 mod state;
 mod text_input;
+mod tray;
 mod typing;
 mod xim;
 mod xwayland;
@@ -213,6 +214,9 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         distro.into(),
     );
     app.audio = audio;
+    // WSL makes the /run/user of the user's distro visible here.
+    let bus = options.wslg.then(|| format!("/mnt/wslg/run/user/{}/bus", unsafe { libc::getuid() }));
+    app.tray = Some(tray::Tray::start(app.host.clone(), bus, root.into()));
     handle.insert_source(copies, |event, _, app| {
         if let Event::Msg((generation, contents)) = event {
             app.contents_copied(generation, contents);

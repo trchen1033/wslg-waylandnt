@@ -52,9 +52,7 @@ impl Icon {
         let dpi = (w.scale.get() * 96.).round() as u32;
         let new = [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)].map(|(which, metric)| {
             let size = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(1) as usize;
-            let (have, pixels) = images.iter().find(|(s, _)| *s >= size).or(images.last()).unwrap();
-            let pixels = if *have == size { pixels.clone() } else { resize(pixels, *have, size) };
-            let icon = make_icon(size as i32, size as i32, None, pixels).unwrap_or_default();
+            let icon = make(pixels(&images, size), size);
             unsafe { SendMessageW(w.hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize))) };
             icon
         });
@@ -68,7 +66,17 @@ impl Drop for Icon {
     }
 }
 
-fn destroy(icons: [HICON; 2]) {
+/// In exactly this size, unless there is no image at all.
+pub fn pixels(images: &Images, size: usize) -> Option<Vec<u8>> {
+    let (have, pixels) = images.iter().find(|(s, _)| *s >= size).or(images.last())?;
+    Some(if *have == size { pixels.clone() } else { resize(pixels, *have, size) })
+}
+
+pub fn make(pixels: Option<Vec<u8>>, size: usize) -> HICON {
+    pixels.and_then(|p| make_icon(size as i32, size as i32, None, p).ok()).unwrap_or_default()
+}
+
+pub fn destroy<const N: usize>(icons: [HICON; N]) {
     for icon in icons.into_iter().filter(|i| !i.is_invalid()) {
         let _ = unsafe { DestroyIcon(icon) };
     }

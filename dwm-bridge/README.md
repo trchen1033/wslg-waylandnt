@@ -141,6 +141,18 @@ this: in the system distro it runs as 1000:1000, and where that is not enough, i
 only the usual folders and those next to the program. Windows without an icon show that of
 their parent.
 
+### Notification area
+
+Icons that Linux applications offer as `StatusNotifierItem` appear in the notification area
+of the taskbar. A click activates the application, and the menus that it offers over D-Bus
+(`com.canonical.dbusmenu`) are native Windows menus. For this the compositor owns the name
+`org.kde.StatusNotifierWatcher` on the session bus. If a Linux desktop has it already, the
+compositor waits until it is free.
+
+The system distro finds the bus in `/mnt/wslg/run/user/1000`, where WSL shows the folder of
+the user's distro. D-Bus only asks for the same user ID. So this needs a distro with systemd
+or something else that puts a bus there, and works for user 1000 only.
+
 ## Where the pixels live
 
 Clients draw into `wl_shm` memory. Changed rectangles are copied once into a
@@ -181,6 +193,9 @@ needs another kind of pixel source; the rest stays the same.
   stay among Linux applications)
 - Start menu entries
 - Icons from themes other than hicolor, Adwaita and Breeze
+- Notifications (`org.freedesktop.Notifications`)
+- In the notification area: X11 icons from before `StatusNotifierItem`, overlay icons, the
+  mouse wheel, and pictures in menus
 - Touch, pen and pointer lock
 - Rotated buffers (`wl_surface.set_buffer_transform`)
 - Protocols: dmabuf

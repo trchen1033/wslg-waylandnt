@@ -9,6 +9,8 @@ all=$(mktemp -d)
 # Where this distro mounts the Windows drives.
 drives=$(wslpath -u 'C:\'); drives=${drives%/c*}
 trap 'rm -rf "$all"' EXIT
+# Only the test of the notification area has a session bus, and that is its own.
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 
 check() { # name, actual, expected
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fi
@@ -239,13 +241,45 @@ check "drag contents stay out of the log" "$(grep -c '日本語\|win.ini\|a b.tx
 $p 0 close; wait
 }
 
-# The two groups do not see each other's windows.
+# Icons in the notification area. They appear on the real taskbar for a moment, since
+# there is no other, but get their clicks from wltest.
+tray() {
+tmp=$all/tray; mkdir "$tmp"
+app=target/release/examples/tray-app
+[ -x $app ] && command -v dbus-run-session > /dev/null || { echo "skip  notification area: no $app or dbus-run-session"; return; }
+RUST_LOG=dwm_bridge=trace timeout 30 env -u DBUS_SESSION_BUS_ADDRESS dbus-run-session -- \
+    out/dwm-bridge --test --no-xwayland --no-shared-memory bash -c \
+    "sleep 1; $app > $tmp/app & sleep 1.5; $app menu-only > $tmp/menu-only & cat $tmp/fifo; kill %1; sleep 1; cat $tmp/fifo; kill %2" \
+    > "$tmp/log" 2>&1 &
+mkfifo "$tmp/fifo"
+item() { grep -o 'm=TrayItem.*' "$tmp/log" | sed -n "$1p"; }
+for _ in $(seq 60); do [ -n "$(item 2)" ] && break; sleep 0.1; done
+id=$(item 1 | grep -o '[0-9]*' | head -1); id2=$(item 2 | grep -o '[0-9]*' | head -1)
+sleep 0.3
+check "notification icon" "$($t tray "$id" shown) $(item 1 | sed 's/id: [0-9]*/id: N/')" \
+    'true m=TrayItem { id: N, tooltip: "Test", sizes: [16], symbolic: false }'
+$t tray "$id" left; sleep 0.5; $t tray "$id" middle; sleep 0.3
+check "clicks on it" "$(cat "$tmp/app")" $'registered\nactivate 100 200\nmiddle'
+check "it changes" "$(item 3 | grep -o 'tooltip: "[^"]*"')" 'tooltip: "Changed"'
+# Down to "More", into it, and choose what was filled in late.
+$t tray "$id" right; sleep 0.6
+for key in 40 40 39 13; do $t tray "$id" key $key; sleep 0.15; done; sleep 0.3
+check "its menu" "$(tail -1 "$tmp/app")" 'clicked 21'
+$t tray "$id2" left; sleep 0.6; $t tray "$id2" key 40; $t tray "$id2" key 13; sleep 0.4
+check "icon with only a menu" "$(cat "$tmp/menu-only")" $'registered\nclicked 10'
+echo > "$tmp/fifo"; sleep 0.6
+check "it goes with the application" "$($t tray "$id" shown) $($t tray "$id2" shown)" 'false true'
+echo > "$tmp/fifo"; wait
+}
+
+# The groups do not see each other's windows.
 x_files() { ls -A /tmp/.X11-unix /tmp/.X*-lock 2>/dev/null | tr '\n' ' '; }
 x_before=$(x_files)
 (visible_windows) > "$all/1" 2>&1 &
 (clipboard; x11; drag) > "$all/2" 2>&1 &
+(tray) > "$all/3" 2>&1 &
 wait
-{ cat "$all/1" "$all/2"
+{ cat "$all"/[123]
 check "no leftovers" "$(ls -d /mnt/wslg/dwm-bridge-* 2>/dev/null | wc -l)" 0
 check "X11 sockets and locks are gone" "$(x_files)" "$x_before"
 } | tee "$all/result"

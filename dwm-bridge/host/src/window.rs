@@ -35,6 +35,7 @@ use windows::Win32::UI::{
 
 mod drag;
 mod icon;
+mod tray;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -47,6 +48,8 @@ const WM_TEST_DPI: u32 = WM_APP + 2;
 const WM_TEST_CHECK_KEYS: u32 = WM_APP + 3;
 /// Test hook: a step of a drag, see `App::test_drag`.
 const WM_TEST_DRAG: u32 = WM_APP + 4;
+/// From an icon in the notification area.
+const WM_TRAY: u32 = WM_APP + 5;
 const TOPLEVEL_CLASS: PCWSTR = w!("WlBridgeToplevel");
 const POPUP_CLASS: PCWSTR = w!("WlBridgePopup");
 
@@ -101,6 +104,7 @@ struct App {
     last_vk_packet: Cell<bool>,
     monitors: RefCell<Vec<Monitor>>,
     drag: drag::Drag,
+    tray: tray::Tray,
 }
 
 thread_local!(static APP: OnceCell<&'static App> = const { OnceCell::new() });
@@ -234,6 +238,7 @@ pub fn run() -> Result<(), Error> {
             last_vk_packet: Default::default(),
             monitors: Default::default(),
             drag: Default::default(),
+            tray: Default::default(),
         }));
         APP.with(|a| a.set(app).ok());
         app.send(ToCompositor::Hello { version: VERSION, token: token.trim().into() });
@@ -247,6 +252,7 @@ pub fn run() -> Result<(), Error> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        app.tray_clear();
     }
     Ok(())
 }
@@ -273,6 +279,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         return LRESULT(0);
     }
+    if hwnd == app.tray.window.get() {
+        return app.tray_message(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+    }
     let id = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as WinId;
     let win = app.wins.borrow().get(&id).cloned();
     match win.and_then(|w| app.message(&w, msg, wp, lp)) {
@@ -282,19 +291,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn dark_mode() -> bool {
-    let (mut light, mut len) = (1u32, 4u32);
+    !registry_flag(w!("AppsUseLightTheme"))
+}
+
+/// A setting of the colors of Windows. On if it is missing.
+fn registry_flag(name: PCWSTR) -> bool {
+    let (mut value, mut len) = (1u32, 4u32);
     unsafe {
         let _ = RegGetValueW(
             HKEY_CURRENT_USER,
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
+            name,
             RRF_RT_REG_DWORD,
             None,
-            Some((&raw mut light).cast()),
+            Some((&raw mut value).cast()),
             Some(&mut len),
         );
     }
-    light == 0
+    value != 0
 }
 
 fn lo(v: isize) -> i32 {
@@ -499,13 +513,18 @@ impl App {
             }
             ToHost::StartDrag { contents, image } => self.start_drag(&contents, image, &payload)?,
             ToHost::DropFeedback { accepted } => self.drag.answer(accepted),
-            // The reader thread has dealt with these.
+            ToHost::TrayItem { id, tooltip, sizes, symbolic } => {
+                self.tray_item(id, tooltip, icon::images(&sizes, &payload)?, symbolic)?
+            }
+            ToHost::TrayRemove { id } => self.tray_remove(id),
+            ToHost::TrayMenu { id, x, y, entries } => self.tray_menu(id, x, y, &entries)?,
             ToHost::Bell => {
                 // Tests should not make noise.
                 if !self.test_hooks.get() {
                     let _ = unsafe { Debug::MessageBeep(MB_OK) };
                 }
             }
+            // The reader thread has dealt with these.
             ToHost::AudioOpen { .. }
             | ToHost::AudioPlay { .. }
             | ToHost::AudioClose { .. }

@@ -11,7 +11,7 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 const MAX_HEADER: usize = 128 << 20; // Clipboard text is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
@@ -27,7 +27,7 @@ pub struct Rect {
 }
 
 /// One wl_surface in a window, listed bottom to top.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Node {
     pub surf: SurfId,
     /// Position and size relative to the window's root surface.
@@ -80,7 +80,7 @@ impl std::fmt::Debug for Contents {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToHost {
     Config { ime: ImeMode, no_activate: bool, test_hooks: bool },
     /// Name and size of a section object that WSL maps into both the VM and
@@ -143,8 +143,35 @@ pub enum ToHost {
     AudioClose { id: u32 },
     /// Turns the microphone on or off.
     AudioRecord(bool),
+    /// Adds an icon to the notification area of the taskbar, or changes it. Square
+    /// images are in the payload as for `Icon`. A symbolic one is only a shape.
+    TrayItem { id: u16, tooltip: String, sizes: Vec<u32>, symbolic: bool },
+    TrayRemove { id: u16 },
+    /// Shows the menu of such an icon, at a position in physical pixels. A choice is
+    /// answered by `ToCompositor::TrayChosen`.
+    TrayMenu { id: u16, x: i32, y: i32, entries: Vec<MenuEntry> },
     /// An application wants attention. Windows plays its own sound for that.
     Bell,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum TrayButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MenuEntry {
+    pub id: i32,
+    /// `&` comes before the letter that chooses it.
+    pub label: String,
+    pub separator: bool,
+    pub enabled: bool,
+    pub checked: bool,
+    /// The mark is a dot, not a tick.
+    pub radio: bool,
+    pub submenu: Option<Vec<MenuEntry>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -228,6 +255,9 @@ pub enum ToCompositor {
     DragEnter { win: WinId, x: f64, y: f64, contents: Contents },
     DragLeave,
     DragDrop,
+    /// On an icon in the notification area, in physical pixels.
+    TrayClick { id: u16, button: TrayButton, x: i32, y: i32 },
+    TrayChosen { id: u16, entry: i32 },
     /// Whether a device is open for the application. It is opened when there is
     /// sound, which takes a while, and closed after some silence.
     AudioDevice { id: u32, open: bool },

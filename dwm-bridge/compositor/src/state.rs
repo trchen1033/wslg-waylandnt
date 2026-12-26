@@ -1,7 +1,7 @@
 //! Wayland state. Window management decisions are made by Windows; this module
 //! translates them into xdg-shell terms and back.
 
-use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, paths::Distro, scene, shm::Arena, text_input::TextInputs, typing::Typing, xwayland::Xwayland};
+use crate::{audio::{self, Audio}, clipboard::Clipboard, drag::Drag, host::Host, icons::{self, Icons}, paths::Distro, scene, shm::Arena, text_input::TextInputs, tray::Tray, typing::Typing, xwayland::Xwayland};
 use bridge_proto::*;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
@@ -150,6 +150,7 @@ pub struct App {
     activation: XdgActivationState,
     pub xwayland: Option<Xwayland>,
     pub audio: Option<Audio>,
+    pub tray: Option<Tray>,
     pub typing: Typing,
 
     pub windows: HashMap<WinId, Window>,
@@ -211,6 +212,7 @@ impl App {
             activation: XdgActivationState::new::<App>(&dh),
             xwayland: None,
             audio: None,
+            tray: None,
             typing: Default::default(),
             pointer: Default::default(),
             last_click: None,
@@ -356,6 +358,16 @@ impl App {
             ToCompositor::SharedMemoryReady => {
                 self.arena_ready = self.arena.is_some();
                 tracing::info!("pixels go through shared memory");
+            }
+            ToCompositor::TrayClick { id, button, x, y } => {
+                if let Some(tray) = &self.tray {
+                    tray.click(id, button, x, y);
+                }
+            }
+            ToCompositor::TrayChosen { id, entry } => {
+                if let Some(tray) = &self.tray {
+                    tray.chosen(id, entry);
+                }
             }
             ToCompositor::Monitors(m) => self.update_outputs(m),
             ToCompositor::Configure(c) => self.configure(c),

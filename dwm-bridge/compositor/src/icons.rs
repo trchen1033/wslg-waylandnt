@@ -45,8 +45,8 @@ const LARGEST: u32 = 1024;
 /// A square one, in premultiplied BGRA.
 #[derive(Clone)]
 pub struct Image {
-    size: u32,
-    pixels: Vec<u8>,
+    pub size: u32,
+    pub pixels: Vec<u8>,
 }
 
 pub struct Icons {
@@ -235,7 +235,7 @@ impl Search {
         let roots = pid.map(|p| format!("/proc/{p}/root")).into_iter().chain([distro.to_string()]);
         let program = program.as_deref().and_then(|p| p.rsplit('/').next());
         for root in roots {
-            let found = Files { root: &root, dirs: &dirs }.find(self.icon.as_deref(), self.app_id.as_deref(), program);
+            let found = Files { root: &root, own: None, dirs: &dirs }.find(self.icon.as_deref(), self.app_id.as_deref(), program);
             if !found.is_empty() {
                 return found;
             }
@@ -243,6 +243,13 @@ impl Search {
         tracing::debug!("no icon for {:?}, {program:?}", self.app_id);
         Vec::new()
     }
+}
+
+/// For an icon that belongs to no window. `own` is a folder of the application.
+pub fn by_name(root: &str, own: Option<&str>, icon: Option<&str>, app_id: Option<&str>) -> Vec<Image> {
+    let mut dirs = data_dirs(&std::env::vars().collect(), None, None);
+    dirs.extend(nixos_profiles(root));
+    Files { root, own, dirs: &dirs }.find(icon, app_id, None)
 }
 
 /// Environment and name of a program. The kernel shows the former only if we run as
@@ -259,7 +266,7 @@ fn process(pid: i32) -> (HashMap<String, String>, Option<String>) {
 /// What users of NixOS have for themselves.
 fn nixos_profiles(root: &str) -> Vec<String> {
     let all = "/etc/profiles/per-user";
-    let users = Files { root, dirs: &[] }.list(all);
+    let users = Files { root, own: None, dirs: &[] }.list(all);
     users.iter().map(|user| format!("{all}/{user}/share")).collect()
 }
 
@@ -302,6 +309,8 @@ fn data_dirs(env: &HashMap<String, String>, program: Option<&str>, exe: Option<&
 
 struct Files<'a> {
     root: &'a str,
+    /// More icons, in the application's own folder.
+    own: Option<&'a str>,
     dirs: &'a [String],
 }
 
@@ -371,34 +380,54 @@ impl Files<'_> {
         if icon.is_empty() || icon.contains('/') {
             return Vec::new();
         }
+        if let Some(own) = self.own {
+            let images = self.flat(&format!("{own}/{icon}"));
+            if !images.is_empty() {
+                return images;
+            }
+        }
+        let folders = || self.own.map(String::from).into_iter().chain(self.dirs.iter().map(|d| format!("{d}/icons")));
         for theme in ["hicolor", "Adwaita", "breeze"] {
-            for dir in self.dirs.iter().map(|d| format!("{d}/icons/{theme}")) {
-                for path in ["scalable/apps", "apps/64", "apps/48", "apps/32"] {
-                    let images = self.read(&format!("{dir}/{path}/{icon}.svg")).map(|d| svg(&d)).unwrap_or_default();
+            for dir in folders().map(|d| format!("{d}/{theme}")) {
+                for kind in ["apps", "status"] {
+                    let images = self.themed(&dir, kind, icon);
                     if !images.is_empty() {
                         return images;
                     }
                 }
-                let images: Vec<_> = [16, 22, 24, 32, 48, 64, 96, 128, 256, 512]
-                    .iter()
-                    .filter_map(|n| png(&self.read(&format!("{dir}/{n}x{n}/apps/{icon}.png"))?))
-                    .collect();
-                if !images.is_empty() {
-                    return images;
-                }
             }
         }
-        for dir in self.dirs.iter().map(|d| format!("{d}/pixmaps/{icon}")) {
-            let images = self.read(&format!("{dir}.svg")).map(|d| svg(&d)).unwrap_or_default();
+        for dir in self.dirs {
+            let images = self.flat(&format!("{dir}/pixmaps/{icon}"));
             if !images.is_empty() {
                 return images;
             }
-            let image = self.read(&format!("{dir}.png")).and_then(|d| png(&d));
-            if let Some(image) = image.or_else(|| xpm(&self.read(&format!("{dir}.xpm"))?)) {
-                return vec![image];
-            }
         }
         Vec::new()
+    }
+
+    fn themed(&self, dir: &str, kind: &str, icon: &str) -> Vec<Image> {
+        let sized = [64, 48, 32, 24, 22].map(|size| format!("{kind}/{size}"));
+        for path in [format!("scalable/{kind}"), format!("symbolic/{kind}")].into_iter().chain(sized) {
+            let images = self.read(&format!("{dir}/{path}/{icon}.svg")).map(|d| svg(&d)).unwrap_or_default();
+            if !images.is_empty() {
+                return images;
+            }
+        }
+        [16, 22, 24, 32, 48, 64, 96, 128, 256, 512]
+            .iter()
+            .filter_map(|n| png(&self.read(&format!("{dir}/{n}x{n}/{kind}/{icon}.png"))?))
+            .collect()
+    }
+
+    /// A file of any format. The path lacks the end of its name.
+    fn flat(&self, path: &str) -> Vec<Image> {
+        let images = self.read(&format!("{path}.svg")).map(|d| svg(&d)).unwrap_or_default();
+        if !images.is_empty() {
+            return images;
+        }
+        let image = self.read(&format!("{path}.png")).and_then(|d| png(&d));
+        image.or_else(|| xpm(&self.read(&format!("{path}.xpm"))?)).into_iter().collect()
     }
 }
 
@@ -536,6 +565,13 @@ fn from_x11(display: &str, class: &str) -> Result<(Vec<Image>, Option<i32>), Box
     Ok((Vec::new(), pid))
 }
 
+/// From the notification area: like those of X11, but in network byte order.
+pub fn argb(w: i32, h: i32, data: &[u8]) -> Option<Image> {
+    let pixels = data.chunks_exact(4).map(|p| u32::from_be_bytes(p.try_into().unwrap()));
+    let image: Vec<u32> = [w as u32, h as u32].into_iter().chain(pixels).collect();
+    net_wm_icon(&image).into_iter().next()
+}
+
 /// Any number of images, each with its width and height before the pixels.
 fn net_wm_icon(mut data: &[u32]) -> Vec<Image> {
     let mut images = Vec::new();
@@ -579,7 +615,7 @@ mod tests {
         let env = env.map(|(k, v)| (k.to_string(), v.to_string())).into();
         let dirs = data_dirs(&env, Some("x"), Some("/opt/x/bin/x"));
         assert_eq!(dirs[..3], ["/run/current/share", "/opt/x/share", "/opt/y/share"]);
-        let files = Files { root: root.to_str().unwrap(), dirs: &dirs };
+        let files = Files { root: root.to_str().unwrap(), own: None, dirs: &dirs };
         for id in ["org.example.App", "org.example.app", "odd", "the-app"] {
             assert_eq!(files.find(None, Some(id), None).len(), SIZES.len(), "{id}");
         }
