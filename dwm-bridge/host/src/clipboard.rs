@@ -1,7 +1,7 @@
-//! Text and files on the Windows clipboard.
+//! The Windows clipboard.
 
 use crate::data;
-use bridge_proto::Contents;
+use bridge_proto::{Contents, Kind};
 use std::time::Duration;
 use windows::core::Result;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
@@ -29,19 +29,16 @@ impl Drop for Open {
 }
 
 #[allow(dead_code)] // Not used by wltest.
-pub fn has_text() -> bool {
-    unsafe { IsClipboardFormatAvailable(data::TEXT as u32) }.is_ok()
+pub fn kinds() -> Vec<Kind> {
+    let has = |format: u16| unsafe { IsClipboardFormatAvailable(format as u32) }.is_ok();
+    Kind::ALL.into_iter().filter(|k| data::formats(*k).into_iter().any(has)).collect()
 }
 
-#[allow(dead_code)] // Not used by wltest.
-pub fn has_files() -> bool {
-    unsafe { IsClipboardFormatAvailable(data::FILES as u32) }.is_ok()
-}
-
-pub fn read(owner: HWND) -> Result<Contents> {
+/// See `data::finish`.
+pub fn read(owner: HWND, kind: Kind) -> Result<Contents> {
     let _open = Open::new(owner)?;
     // SAFETY: the memory stays valid while the clipboard is open.
-    Ok(unsafe { data::decode(|format| Some(HGLOBAL(GetClipboardData(format as u32).ok()?.0))) })
+    Ok(unsafe { data::decode(&[kind], |format| Some(HGLOBAL(GetClipboardData(format as u32).ok()?.0))) })
 }
 
 pub fn write(owner: HWND, contents: &Contents) -> Result<()> {

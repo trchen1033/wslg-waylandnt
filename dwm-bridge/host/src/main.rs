@@ -11,6 +11,8 @@ mod data;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod image;
+#[cfg(windows)]
 mod ime;
 #[cfg(windows)]
 mod keyboard;

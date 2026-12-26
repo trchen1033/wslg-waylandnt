@@ -3,7 +3,7 @@
 //! Win32 calls can re-enter the window procedure, so no RefCell borrow may be
 //! held across one. Per-window state lives in Cells for that reason.
 
-use crate::{audio, clipboard, gfx::*, ime::Ime, keyboard, net::HvSocket, private_desktop, shm::SharedMemory};
+use crate::{audio, clipboard, data, gfx::*, ime::Ime, keyboard, net::HvSocket, private_desktop, shm::SharedMemory};
 use bridge_proto::*;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -18,7 +18,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::{
-    Com::StructuredStorage::PROPVARIANT,
+    Com::{CoInitializeEx, StructuredStorage::PROPVARIANT, COINIT_MULTITHREADED},
     DataExchange::{AddClipboardFormatListener, GetClipboardOwner},
     Diagnostics::Debug,
     LibraryLoader::GetModuleHandleW,
@@ -258,7 +258,7 @@ pub fn run() -> Result<(), Error> {
 }
 
 fn clipboard_changed() -> ToCompositor {
-    ToCompositor::ClipboardChanged { has_text: clipboard::has_text(), has_files: clipboard::has_files() }
+    ToCompositor::ClipboardChanged { kinds: clipboard::kinds() }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -504,12 +504,23 @@ impl App {
                 self.update_ime();
             }
             ToHost::ClipboardWrite(contents) => clipboard::write(self.hub, &contents)?,
-            ToHost::ClipboardRead { id } => {
-                let result = clipboard::read(self.hub);
+            ToHost::ClipboardRead { id, kind } => {
+                let result = clipboard::read(self.hub, kind);
+                let out = self.out.clone();
                 // Always answer, or the paste would hang.
-                let contents = result.as_ref().cloned().unwrap_or_default();
-                self.send(ToCompositor::ClipboardContents { id, contents });
-                result?;
+                let answer = move |contents| drop(out.send(ToCompositor::ClipboardContents { id, contents }));
+                match result {
+                    Ok(contents) if kind == Kind::Image => {
+                        std::thread::spawn(move || {
+                            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                            answer(data::finish(contents));
+                        });
+                    }
+                    result => {
+                        answer(result.as_ref().cloned().unwrap_or_default());
+                        result?;
+                    }
+                }
             }
             ToHost::StartDrag { contents, image } => self.start_drag(&contents, image, &payload)?,
             ToHost::DropFeedback { accepted } => self.drag.answer(accepted),

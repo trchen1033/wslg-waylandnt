@@ -5,7 +5,6 @@
 //! compositor does the rest. See also `ToHost::StartDrag`.
 
 use super::*;
-use crate::data;
 use std::mem::ManuallyDrop;
 use windows::core::{implement, Interface, Ref, Result};
 use windows::Win32::System::{
@@ -298,7 +297,10 @@ fn read(source: &IDataObject) -> Contents {
     let mut media = Vec::new();
     // SAFETY: the memory is released afterwards.
     let contents = unsafe {
-        data::decode(|format| {
+        // A program that has files does not need to provide its pictures as well.
+        let has_files = source.QueryGetData(&format_of(data::formats(Kind::Files)[0])).is_ok();
+        let kinds: Vec<_> = Kind::ALL.into_iter().filter(|k| !(has_files && *k == Kind::Image)).collect();
+        data::decode(&kinds, |format| {
             let medium = source.GetData(&format_of(format)).ok()?;
             let memory = (medium.tymed == TYMED_HGLOBAL.0 as u32).then(|| medium.u.hGlobal);
             media.push(medium);
@@ -308,5 +310,5 @@ fn read(source: &IDataObject) -> Contents {
     for mut medium in media {
         unsafe { ReleaseStgMedium(&mut medium) };
     }
-    contents
+    data::finish(contents)
 }

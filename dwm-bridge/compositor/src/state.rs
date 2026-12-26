@@ -463,9 +463,7 @@ impl App {
                     self.type_text(&text);
                 }
             }
-            ToCompositor::ClipboardChanged { has_text, has_files } => {
-                self.windows_clipboard_changed(has_text, has_files)
-            }
+            ToCompositor::ClipboardChanged { kinds } => self.windows_clipboard_changed(kinds),
             ToCompositor::ClipboardContents { id, contents } => self.windows_contents(id, contents),
             ToCompositor::AudioDevice { id, open } => {
                 if let Some(audio) = &self.audio {

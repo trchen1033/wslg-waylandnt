@@ -17,21 +17,30 @@ mod clipboard;
 #[path = "../data.rs"]
 mod data;
 #[cfg(windows)]
+#[path = "../image.rs"]
+mod image;
+#[cfg(windows)]
 #[path = "../private_desktop.rs"]
 mod private_desktop;
 
 #[cfg(windows)]
 mod win {
-    use crate::{clipboard, private_desktop};
-    use bridge_proto::Contents;
-    use std::{thread::sleep, time::Duration};
+    use crate::{clipboard, data, private_desktop};
+    use bridge_proto::{Contents, Kind};
+    use std::{
+        io::{Read, Write},
+        thread::sleep,
+        time::Duration,
+    };
     use windows::core::{w, BOOL, PWSTR};
     use windows::Win32::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            DataExchange::GetClipboardSequenceNumber,
+            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            DataExchange::*,
             LibraryLoader::GetModuleFileNameW,
+            Memory::{GlobalLock, GlobalSize},
             Threading::{
                 OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             },
@@ -120,20 +129,68 @@ mod win {
                 println!("{}", unsafe { GetClipboardSequenceNumber() });
                 return Ok(());
             }
-            Some("copy" | "copyfiles" | "paste" | "pastefiles") if !private => return Err("needs --private".into()),
-            Some(cmd @ ("copy" | "copyfiles" | "paste" | "pastefiles")) => {
+            // copy TEXT, copyfiles PATH..., paste, pastefiles; copydata and pastedata use
+            // the standard input and output, for html, rtf, image, or dib alone
+            Some(cmd) if cmd.starts_with("copy") || cmd.starts_with("paste") => {
+                if !private {
+                    return Err("needs --private".into());
+                }
+                let kind = match args.get(1).map(String::as_str) {
+                    Some("html") => Kind::Html,
+                    Some("rtf") => Kind::Rtf,
+                    _ => Kind::Image,
+                };
+                let dib = args.get(1).is_some_and(|a| a == "dib").then(|| data::formats(Kind::Image)[1] as u32);
                 let owner = unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                     CreateWindowExW(
                         WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0),
                         0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None,
                     )?
                 };
                 match cmd {
-                    "copy" => clipboard::write(owner, &Contents { text: Some(args[1].clone()), files: vec![] })?,
-                    "copyfiles" => clipboard::write(owner, &Contents { text: None, files: args[1..].to_vec() })?,
+                    "copy" => clipboard::write(owner, &Contents { text: Some(args[1].clone()), ..Default::default() })?,
+                    "copyfiles" => clipboard::write(owner, &Contents { files: args[1..].to_vec(), ..Default::default() })?,
                     // As it is, with Windows line endings.
-                    "paste" => print!("{}", clipboard::read(owner)?.text.unwrap_or_default().replace('\n', "\r\n")),
-                    _ => print!("{}", clipboard::read(owner)?.files.join("\n")),
+                    "copydata" => {
+                        let mut bytes = Vec::new();
+                        std::io::stdin().read_to_end(&mut bytes)?;
+                        if let Some(format) = dib {
+                            let memory = data::Global::new(&bytes)?;
+                            unsafe {
+                                OpenClipboard(Some(owner))?;
+                                EmptyClipboard()?;
+                                SetClipboardData(format, Some(HANDLE(memory.handle().0)))?;
+                                CloseClipboard()?;
+                            }
+                            memory.given_away();
+                            return Ok(());
+                        }
+                        let mut contents = Contents::default();
+                        match kind {
+                            Kind::Html => contents.html = Some(bytes),
+                            Kind::Rtf => contents.rtf = Some(bytes),
+                            _ => contents.image = Some(bytes),
+                        }
+                        clipboard::write(owner, &contents)?;
+                    }
+                    "pastedata" => {
+                        let bytes = match dib {
+                            Some(format) => unsafe {
+                                OpenClipboard(Some(owner))?;
+                                let memory = HGLOBAL(GetClipboardData(format)?.0);
+                                let size = GlobalSize(memory);
+                                std::slice::from_raw_parts(GlobalLock(memory) as *const u8, size).to_vec()
+                            },
+                            None => {
+                                let c = data::finish(clipboard::read(owner, kind)?);
+                                c.html.or(c.rtf).or(c.image).unwrap_or_default()
+                            }
+                        };
+                        std::io::stdout().write_all(&bytes)?;
+                    }
+                    "paste" => print!("{}", clipboard::read(owner, Kind::Text)?.text.unwrap_or_default().replace('\n', "\r\n")),
+                    _ => print!("{}", clipboard::read(owner, Kind::Files)?.files.join("\n")),
                 }
                 return Ok(());
             }

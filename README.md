@@ -47,7 +47,6 @@ which makes these possible:
 
 - Start menu entries
 - Notifications
-- Images on the clipboard and in drags between Windows and Linux; text and files work
 - Touch, pen and pointer lock, which many games need
 - Rendering straight into memory shared with Windows. OpenGL uses the GPU, but finished
   frames are copied, as in WSLg

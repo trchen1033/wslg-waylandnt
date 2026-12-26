@@ -5,6 +5,7 @@ mod audio;
 mod clipboard;
 mod drag;
 mod host;
+mod html;
 mod icons;
 mod keymap;
 mod paths;

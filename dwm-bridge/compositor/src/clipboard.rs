@@ -1,11 +1,11 @@
-//! Exchange of text and files with the Windows clipboard.
+//! Exchange of data with the Windows clipboard.
 //!
 //! What is copied on Windows is only announced here, and fetched when a client
 //! pastes. What a client copies goes to Windows at once, so that it outlives
 //! the client.
 
-use crate::{paths::Distro, state::App};
-use bridge_proto::{Contents, ToHost};
+use crate::{html, paths::Distro, state::App};
+use bridge_proto::{Contents, Kind, ToHost};
 use smithay::{
     input::Seat,
     reexports::{calloop::channel, wayland_server::Client},
@@ -24,11 +24,25 @@ use std::{
     time::Duration,
 };
 
-pub const TEXT_TYPES: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"];
-pub const URI_LIST: &str = "text/uri-list";
+const URI_LIST: &str = "text/uri-list";
 /// What GNOME's file manager wants to see on a clipboard.
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const MAX_TEXT: usize = 32 << 20;
+const MAX_IMAGE: usize = 128 << 20;
+
+/// What Linux applications call it, best first.
+pub fn types(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Text => &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"],
+        Kind::Files => &[URI_LIST, GNOME_FILES],
+        Kind::Html => &["text/html"],
+        Kind::Rtf => &["text/rtf", "application/rtf", "text/richtext"],
+        Kind::Image => &["image/png"],
+    }
+}
+
+/// Windows can read these too.
+const OTHER_IMAGES: [&str; 3] = ["image/bmp", "image/tiff", "image/jpeg"];
 /// How long the other end of a pipe may stall.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,8 +50,8 @@ pub struct Clipboard {
     results: channel::Sender<(u32, Contents)>,
     /// Number of the latest copy, on either side. Older results are dropped.
     generation: u32,
-    windows_has_text: bool,
-    windows_has_files: bool,
+    /// What Windows has.
+    windows: Vec<Kind>,
     /// The client whose selection is current.
     source: Option<Client>,
     /// Pastes waiting for Windows, with the format they want.
@@ -52,8 +66,7 @@ impl Clipboard {
         let clipboard = Clipboard {
             results,
             generation: 0,
-            windows_has_text: false,
-            windows_has_files: false,
+            windows: Vec::new(),
             source: None,
             pastes: HashMap::new(),
             next_paste: 0,
@@ -63,26 +76,19 @@ impl Clipboard {
 }
 
 impl App {
-    pub fn windows_clipboard_changed(&mut self, has_text: bool, has_files: bool) {
+    pub fn windows_clipboard_changed(&mut self, kinds: Vec<Kind>) {
         self.clipboard.generation += 1;
-        self.clipboard.windows_has_text = has_text;
-        self.clipboard.windows_has_files = has_files;
+        self.clipboard.windows = kinds;
         self.clipboard.source = None;
         self.offer_windows_contents();
     }
 
     fn offer_windows_contents(&mut self) {
-        let mut types = Vec::new();
-        if self.clipboard.windows_has_files {
-            types.extend([URI_LIST, GNOME_FILES]);
-        }
-        if self.clipboard.windows_has_text {
-            types.extend(TEXT_TYPES);
-        }
+        let types: Vec<_> =
+            self.clipboard.windows.iter().flat_map(|k| types(*k)).map(|t| t.to_string()).collect();
         if types.is_empty() {
             clear_data_device_selection::<App>(&self.dh, &self.seat);
         } else {
-            let types = types.into_iter().map(String::from).collect();
             set_data_device_selection::<App>(&self.dh, &self.seat, types, ());
         }
     }
@@ -101,8 +107,8 @@ impl App {
         self.clipboard.source = client;
         let Some(source) = source else { return };
         let formats = Formats::among(&source.mime_types());
-        self.clipboard.windows_has_text = false;
-        self.clipboard.windows_has_files = false;
+        self.clipboard.windows.clear();
+        tracing::debug!(?formats, "copied");
         let generation = self.clipboard.generation;
         // The selection only takes effect after this handler returns.
         self.loop_handle.insert_idle(move |app| {
@@ -128,17 +134,17 @@ impl App {
 
     pub fn contents_copied(&mut self, generation: u32, contents: Contents) {
         if generation == self.clipboard.generation {
-            self.clipboard.windows_has_text = contents.text.is_some();
-            self.clipboard.windows_has_files = !contents.files.is_empty();
+            self.clipboard.windows = contents.kinds();
             self.host.send(ToHost::ClipboardWrite(contents));
         }
     }
 
     pub fn paste_from_windows(&mut self, mime: String, fd: OwnedFd, _: Seat<App>) {
+        let Some(kind) = kind_of(&mime) else { return };
         let id = self.clipboard.next_paste;
         self.clipboard.next_paste = id.wrapping_add(1);
         self.clipboard.pastes.insert(id, (mime, fd));
-        self.host.send(ToHost::ClipboardRead { id });
+        self.host.send(ToHost::ClipboardRead { id, kind });
     }
 
     pub fn windows_contents(&mut self, id: u32, contents: Contents) {
@@ -148,65 +154,86 @@ impl App {
     }
 }
 
-/// The formats of a client that we ask for.
-pub struct Formats {
-    text: Option<&'static str>,
-    files: bool,
+fn kind_of(mime: &str) -> Option<Kind> {
+    Kind::ALL.into_iter().find(|k| types(*k).contains(&mime))
 }
+
+/// The formats of a client that we ask for.
+#[derive(Debug)]
+pub struct Formats(Vec<(Kind, String)>);
 
 impl Formats {
     pub fn among(offered: &[String]) -> Self {
-        let has = |t: &str| offered.iter().any(|o| o == t);
-        Formats { text: TEXT_TYPES.into_iter().find(|t| has(t)), files: has(URI_LIST) }
+        let best = |kind| {
+            let others = if kind == Kind::Image { &OTHER_IMAGES[..] } else { &[] };
+            // Files are only read in one of the formats.
+            let known = if kind == Kind::Files { &[URI_LIST][..] } else { types(kind) };
+            let mime = known.iter().chain(others).find(|t| offered.iter().any(|o| o == *t))?;
+            Some((kind, mime.to_string()))
+        };
+        Formats(Kind::ALL.into_iter().filter_map(best).collect())
     }
 
     /// `ask` makes the client write one format to a pipe.
     pub fn request(self, mut ask: impl FnMut(String, OwnedFd) -> Result<()>) -> Result<Pending> {
-        let mut pipe = |mime: &str| {
+        let pipe = |(kind, mime)| {
             let (reader, writer) = std::io::pipe()?;
-            ask(mime.into(), writer.into())?;
-            Ok::<_, Error>(reader)
+            ask(mime, writer.into())?;
+            Ok((kind, reader))
         };
-        Ok(Pending {
-            files: self.files.then(|| pipe(URI_LIST)).transpose()?,
-            text: self.text.map(&mut pipe).transpose()?,
-        })
+        self.0.into_iter().map(pipe).collect::<Result<_>>().map(Pending)
     }
 }
 
 /// Contents that a client is about to write.
-pub struct Pending {
-    files: Option<PipeReader>,
-    text: Option<PipeReader>,
-}
+pub struct Pending(Vec<(Kind, PipeReader)>);
 
 impl Pending {
     /// In the order of the requests, as the client may write one after the other.
     pub fn read(self, distro: &Distro, timeout: Duration) -> Contents {
-        let read = |pipe: Option<PipeReader>| match read_all(pipe?.into(), timeout) {
-            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(e) => {
-                tracing::warn!("an application does not hand over its data: {e}");
-                None
+        let mut contents = Contents::default();
+        let mut uris = None;
+        for (kind, pipe) in self.0 {
+            let max = if kind == Kind::Image { MAX_IMAGE } else { MAX_TEXT };
+            let bytes = match read_all(pipe.into(), timeout, max) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    tracing::warn!("an application does not hand over its data ({kind:?}): {e}");
+                    continue;
+                }
+            };
+            let text = || String::from_utf8_lossy(&bytes).into_owned();
+            match kind {
+                Kind::Text => contents.text = Some(text()),
+                Kind::Files => uris = Some(text()),
+                // Some offer what they do not have.
+                _ if bytes.is_empty() => {}
+                Kind::Html => contents.html = Some(html::to_windows(&bytes)),
+                Kind::Rtf => contents.rtf = Some(bytes),
+                Kind::Image => contents.image = Some(bytes),
             }
-        };
-        let uris = read(self.files);
-        let files = uris.as_ref().map(|u| distro.files_from_uris(u)).unwrap_or_default();
+        }
+        contents.files = uris.as_ref().map(|u| distro.files_from_uris(u)).unwrap_or_default();
         // Links to web pages are in such lists too.
-        let text = read(self.text).or(uris.filter(|u| files.is_empty() && !u.is_empty()));
-        Contents { text, files }
+        let links = uris.filter(|u| contents.files.is_empty() && !u.is_empty());
+        contents.text = contents.text.or(links);
+        contents
     }
 }
 
 /// Contents from Windows, in one of the formats that we offer.
 pub fn encode(contents: Contents, mime: &str, distro: &Distro) -> Vec<u8> {
-    match mime {
-        URI_LIST => distro.uris(&contents.files).iter().map(|u| format!("{u}\r\n")).collect::<String>(),
+    match kind_of(mime) {
         // Always a copy. Files that were cut on Windows stay there.
-        GNOME_FILES => format!("copy\n{}", distro.uris(&contents.files).join("\n")),
-        _ => contents.text.unwrap_or_default(),
+        Some(Kind::Files) if mime == GNOME_FILES => {
+            format!("copy\n{}", distro.uris(&contents.files).join("\n")).into_bytes()
+        }
+        Some(Kind::Files) => distro.uris(&contents.files).iter().flat_map(|u| format!("{u}\r\n").into_bytes()).collect(),
+        Some(Kind::Html) => contents.html.map(|h| html::from_windows(&h)).unwrap_or_default(),
+        Some(Kind::Rtf) => contents.rtf.unwrap_or_default(),
+        Some(Kind::Image) => contents.image.unwrap_or_default(),
+        _ => contents.text.unwrap_or_default().into_bytes(),
     }
-    .into_bytes()
 }
 
 /// Writes to a client in the background.
@@ -227,7 +254,7 @@ fn wait(fd: &impl AsRawFd, events: i16, timeout: Duration) -> Result<()> {
     }
 }
 
-fn read_all(fd: OwnedFd, timeout: Duration) -> Result<Vec<u8>> {
+fn read_all(fd: OwnedFd, timeout: Duration, max: usize) -> Result<Vec<u8>> {
     let (mut file, mut all, mut buf) = (File::from(fd), Vec::new(), vec![0; 1 << 16]);
     loop {
         wait(&file, libc::POLLIN, timeout)?;
@@ -235,23 +262,23 @@ fn read_all(fd: OwnedFd, timeout: Duration) -> Result<Vec<u8>> {
             0 => return Ok(all),
             n => all.extend(&buf[..n]),
         }
-        if all.len() > MAX_TEXT {
-            return Err(Error::other("text is too long"));
+        if all.len() > max {
+            return Err(Error::other("too long"));
         }
     }
 }
 
-fn write_all(fd: OwnedFd, mut text: &[u8]) -> Result<()> {
+fn write_all(fd: OwnedFd, mut bytes: &[u8]) -> Result<()> {
     // Non-blocking, or a large write would block however little room there is.
     unsafe {
         let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
         libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
     let mut file = File::from(fd);
-    while !text.is_empty() {
+    while !bytes.is_empty() {
         wait(&file, libc::POLLOUT, TIMEOUT)?;
-        match file.write(text) {
-            Ok(n) => text = &text[n..],
+        match file.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
             Err(e) => return Err(e),
         }
@@ -269,7 +296,7 @@ mod tests {
         let text = vec![b'x'; 1 << 20];
         let expected = text.clone();
         let writer = std::thread::spawn(move || write_all(w.into(), &text));
-        assert!(read_all(r.into(), TIMEOUT).unwrap() == expected);
+        assert!(read_all(r.into(), TIMEOUT, MAX_TEXT).unwrap() == expected);
         writer.join().unwrap().unwrap();
     }
 

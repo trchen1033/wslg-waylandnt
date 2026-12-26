@@ -68,12 +68,14 @@ password fields never see the input method.
 **Keyboard layout.** The active Windows layout is read key by key and converted
 to an xkb keymap, including dead keys and AltGr.
 
-**Clipboard.** Text and files, both ways. Text may have up to 16 million UTF-16
-units (32 MB of UTF-8 from Linux). Linux applications are told what Windows has,
-but it is fetched only when one of them pastes. What is copied on Linux is handed
-to Windows at once, so it outlives the application. Line endings are converted.
+**Clipboard.** Text, files, HTML, rich text (RTF) and pictures, both ways. Text may
+have up to 16 million UTF-16 units (32 MB of UTF-8 from Linux). Linux applications
+are told what Windows has, but it is fetched only when one of them pastes. What is
+copied on Linux is handed to Windows at once, so it outlives the application. Line
+endings are converted. Linux applications get pictures as PNG. Windows ones can also
+get them as a bitmap, where transparent parts are white.
 
-**Drag and drop.** Text and files, both ways, and anything between two Linux
+**Drag and drop.** The same types, both ways, and anything between two Linux
 applications. Windows runs every drag (OLE), so it looks and works the same
 everywhere; the compositor passes on what happens above its windows.
 - Between Windows and Linux, things are only ever copied, even if they were cut or
@@ -193,8 +195,6 @@ needs another kind of pixel source; the rest stays the same.
 
 ## Not implemented
 
-- Images and HTML on the clipboard and in drags between Windows and Linux (these
-  stay among Linux applications)
 - Start menu entries
 - Icons from themes other than hicolor, Adwaita and Breeze
 - Notifications (`org.freedesktop.Notifications`)

@@ -8,11 +8,11 @@
 //! got a move wrong, they could be lost.
 
 use crate::{
-    clipboard::{encode, send, Formats, TEXT_TYPES, URI_LIST},
+    clipboard::{encode, send, types, Formats},
     scene,
     state::App,
 };
-use bridge_proto::{Contents, ToHost, WinId};
+use bridge_proto::{Contents, Kind, ToHost, WinId};
 use smithay::{
     input::{pointer::GrabStartData, Seat},
     reexports::{
@@ -98,20 +98,18 @@ impl App {
     }
 
     pub fn windows_drag_enter(&mut self, win: WinId, at: (f64, f64), contents: Contents) {
-        let mut types = Vec::new();
-        if !self.distro.uris(&contents.files).is_empty() {
-            types.push(URI_LIST);
+        let mut kinds = contents.kinds();
+        if self.distro.uris(&contents.files).is_empty() {
+            kinds.retain(|k| *k != Kind::Files);
         }
-        if contents.text.is_some() {
-            types.extend(TEXT_TYPES);
-        }
+        let mime_types: Vec<_> = kinds.into_iter().flat_map(types).map(|t| t.to_string()).collect();
         self.drag.from_windows = contents;
         (self.drag.accepted, self.drag.action) = (true, false);
-        if types.is_empty() {
+        if mime_types.is_empty() {
             return self.send_drag_feedback();
         }
         let source = SourceMetadata {
-            mime_types: types.into_iter().map(String::from).collect(),
+            mime_types,
             dnd_action: DndAction::Copy,
         };
         let start = GrabStartData { focus: None, button: BTN_LEFT, location: at.into() };

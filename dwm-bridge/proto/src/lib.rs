@@ -11,8 +11,8 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 9;
-const MAX_HEADER: usize = 128 << 20; // Clipboard text is part of it.
+pub const VERSION: u32 = 10;
+const MAX_HEADER: usize = 512 << 20; // What is on the clipboard is part of it.
 const MAX_PAYLOAD: usize = 1 << 30;
 
 pub type WinId = u32;
@@ -65,18 +65,48 @@ pub struct Contents {
     pub text: Option<String>,
     /// Windows paths. The compositor alone knows how to translate them.
     pub files: Vec<String>,
+    /// As on the Windows clipboard. The compositor translates this as well.
+    pub html: Option<Vec<u8>>,
+    pub rtf: Option<Vec<u8>>,
+    /// A PNG file, or from Linux also one of another type that Windows knows.
+    pub image: Option<Vec<u8>>,
+}
+
+/// The fields of `Contents`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Text,
+    Files,
+    Html,
+    Rtf,
+    Image,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Files, Kind::Text, Kind::Html, Kind::Rtf, Kind::Image];
 }
 
 impl Contents {
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && self.files.is_empty()
+        self.kinds().is_empty()
+    }
+
+    pub fn kinds(&self) -> Vec<Kind> {
+        let has = |kind: &Kind| match kind {
+            Kind::Text => self.text.is_some(),
+            Kind::Files => !self.files.is_empty(),
+            Kind::Html => self.html.is_some(),
+            Kind::Rtf => self.rtf.is_some(),
+            Kind::Image => self.image.is_some(),
+        };
+        Kind::ALL.into_iter().filter(has).collect()
     }
 }
 
 /// Messages end up in logs, where this has no place.
 impl std::fmt::Debug for Contents {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "Contents {{ text: {}, files: {} }}", self.text.is_some(), self.files.len())
+        write!(f, "Contents({:?})", self.kinds())
     }
 }
 
@@ -127,7 +157,7 @@ pub enum ToHost {
     TextInput(Option<TextField>),
     ClipboardWrite(Contents),
     /// Answered by `ToCompositor::ClipboardContents`.
-    ClipboardRead { id: u32 },
+    ClipboardRead { id: u32, kind: Kind },
     /// An application drags something, with the mouse button held. From here on
     /// Windows is in charge. While the pointer is over our windows it is reported
     /// as usual, and the button is released when the drag has ended. The image is
@@ -248,7 +278,7 @@ pub enum ToCompositor {
     ImePreedit { text: String, cursor: i32 },
     ImeCommit { text: String },
     /// Something was copied on Windows. The contents are only sent on request.
-    ClipboardChanged { has_text: bool, has_files: bool },
+    ClipboardChanged { kinds: Vec<Kind> },
     ClipboardContents { id: u32, contents: Contents },
     /// Something from another Windows application is dragged into a window.
     /// Followed by `PointerMotion`, and then `DragLeave` or `DragDrop`.

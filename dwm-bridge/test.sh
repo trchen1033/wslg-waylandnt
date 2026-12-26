@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # End-to-end test: shows foot (a terminal) through the bridge and drives it with
 # messages posted to its window. Windows appear briefly but do not take focus.
-# Needs ./build.sh to have run, and foot in PATH.
+# Needs ./build.sh to have run, and foot in PATH. Names of tests, such as `clipboard x11`,
+# run only those.
+# Set KEEP=1 to keep the logs.
 set -uo pipefail
 cd "$(dirname "$0")"
 t=out/wltest.exe
 all=$(mktemp -d)
 # Where this distro mounts the Windows drives.
 drives=$(wslpath -u 'C:\'); drives=${drives%/c*}
-trap 'rm -rf "$all"' EXIT
+[ -n "${KEEP:-}" ] && echo "logs are in $all" || trap 'rm -rf "$all"' EXIT
 # Only the test of the notification area has a session bus, and that is its own.
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 
@@ -28,9 +30,20 @@ stop() { $t 0 close; wait; }
 info() { $t | sed -n "0,/^0:/s/.*$1 \([^ ]*\).*/\1/p"; }
 
 have_x11() {
-    for tool in xwayland-satellite xterm xclip xprop; do
+    for tool in xwayland-satellite xterm xclip xprop python3; do
         command -v $tool > /dev/null || { echo "skip  X11: $tool is not in PATH"; return 1; }
     done
+}
+
+# For tests with their own desktop.
+await() { for _ in $(seq 100); do [ -e "$tmp/$1" ] && return; sleep 0.1; done; echo "timed out: $1"; }
+window() {
+    for _ in $(seq 50); do
+        if $p | grep -q client; then sleep 0.5; $p 0 focus; sleep 0.2; return; fi
+        sleep 0.1
+    done
+    echo "FAIL  no window in the private window station"; tail -5 "$tmp/log"
+    kill %1; exit 1
 }
 
 visible_windows() {
@@ -125,15 +138,6 @@ case $2 in
         touch "$1/done"; sleep 0.3 ;;
 esac
 EOS
-await() { for _ in $(seq 100); do [ -e "$tmp/$1" ] && return; sleep 0.1; done; echo "timed out: $1"; }
-window() {
-    for _ in $(seq 50); do
-        if $p | grep -q client; then sleep 0.5; $p 0 focus; sleep 0.2; return; fi
-        sleep 0.1
-    done
-    echo "FAIL  no window in the private window station"; tail -5 "$tmp/log"
-    kill %1; exit 1
-}
 RUST_LOG=dwm_bridge=trace timeout 40 out/dwm-bridge --test --private-desktop sh -c \
     "foot bash $tmp/osc.sh $tmp first; foot bash $tmp/osc.sh $tmp second" > "$tmp/log" 2>&1 &
 window
@@ -169,10 +173,47 @@ wait_for files-on-windows
 timeout 5 xclip -o -selection clipboard -t text/uri-list > pasted-files
 printf 'file:///etc/a%%20b\r\nfile://%s/c/x\r\n' "$2" | xclip -i -selection clipboard -t text/uri-list
 touch files-on-linux
+for f in html:text/html rtf:text/rtf dib:image/png; do
+    wait_for ${f%%:*}-on-windows
+    timeout 5 xclip -o -selection clipboard -t ${f#*:} > ${f%%:*}; touch ${f%%:*}-pasted
+done
+for f in html:text/html rtf:text/rtf png:image/png; do
+    if [ $f = html:text/html ]; then printf '<b>ž</b>'; else cat in.${f%%:*}; fi | xclip -i -selection clipboard -t ${f#*:}
+    touch ${f%%:*}-copied; wait_for ${f%%:*}-taken
+done
 wait_for crash
 pkill -P $PPID -f xwayland-satellite; wait; sleep 0.5; touch crashed
 xterm -e sh -c 'touch again; sleep 10'
 EOS
+cat > "$tmp/png.py" <<'EOS'
+import struct, sys, zlib
+def chunk(kind, data): return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+if sys.argv[1] == 'read':
+    # Two pixels without transparency.
+    d = open(sys.argv[2], 'rb').read(); w, h, depth, color = struct.unpack('>IIBB', d[16:26]); at, idat = 8, b''
+    while at < len(d):
+        n = struct.unpack('>I', d[at:at + 4])[0]
+        if d[at + 4:at + 8] == b'IDAT': idat += d[at + 8:at + 8 + n]
+        at += n + 12
+    raw = bytearray(zlib.decompress(idat)); filter, line = raw[0], raw[1:]
+    assert (depth, color) == (8, 2)
+    if filter in (1, 4): # From the pixel on the left
+        for i in range(3, 6): line[i] = (line[i] + line[i - 3]) & 255
+    print(f'{w}x{h}', line[:3].hex(), line[3:].hex())
+else:
+    folder = sys.argv[2]
+    # Green, and half transparent blue
+    raw = b'\0' + bytes.fromhex('00ff00ff0000ff80')
+    open(folder + '/in.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 1, 8, 6, 0, 0, 0))
+        + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+    # Red and blue, with an unused byte each
+    open(folder + '/in.dib', 'wb').write(struct.pack('<IiiHHIIiiII', 40, 2, 1, 1, 32, 0, 8, 0, 0, 0, 0) + bytes.fromhex('0000ff00ff000000'))
+    html, head = '<html><body><!--StartFragment--><i>ž</i><!--EndFragment--></body></html>'.encode(), 'Version:0.9\r\nStartHTML:%05d\r\nEndHTML:%05d\r\n'
+    start = len(head % (0, 0))
+    open(folder + '/in.html', 'wb').write((head % (start, start + len(html))).encode() + html)
+    open(folder + '/in.rtf', 'w').write('{\\rtf1 hello}')
+EOS
+python3 "$tmp/png.py" write "$tmp"
 RUST_LOG=dwm_bridge=trace timeout 40 out/dwm-bridge --test --private-desktop bash "$tmp/run.sh" "$tmp" "$drives" \
     > "$tmp/log" 2>&1 &
 await idle
@@ -191,6 +232,14 @@ $p copyfiles 'C:\a b\ž.txt' '\\server\share\x'; sleep 0.3
 touch "$tmp/files-on-windows"; await files-on-linux; sleep 0.5
 check "paste files from Windows" "$(cat "$tmp/pasted-files")" "file://$drives/c/a%20b/%C5%BE.txt"$'\r'
 check "copy files to Windows" "$($p pastefiles)" "\\\\wsl.localhost\\$WSL_DISTRO_NAME\\etc\\a b"$'\nC:\\x'
+for f in html rtf dib; do $p copydata $f < "$tmp/in.$f"; sleep 0.3; touch "$tmp/$f-on-windows"; await $f-pasted; done
+check "paste HTML from Windows" "$(sed 's/<meta[^>]*>//' "$tmp/html")" "$(tail -1 "$tmp/in.html")"
+check "paste rich text from Windows" "$(cat "$tmp/rtf")" "$(cat "$tmp/in.rtf")"
+check "paste a picture from Windows" "$(python3 "$tmp/png.py" read "$tmp/dib")" "2x1 ff0000 0000ff"
+for f in html rtf png; do await $f-copied; sleep 0.5; $p pastedata $f > "$tmp/out.$f"; [ $f = png ] && $p pastedata dib > "$tmp/out.dib"; touch "$tmp/$f-taken"; done
+check "copy HTML to Windows" "$(grep -c '<!--StartFragment--><b>ž</b><!--EndFragment-->' "$tmp/out.html")" 1
+check "copy rich text to Windows" "$(cat "$tmp/out.rtf")" "$(cat "$tmp/in.rtf")"
+check "copy a picture to Windows" "$(cmp "$tmp/in.png" "$tmp/out.png" && tail -c 8 "$tmp/out.dib" | od -An -tx1 | tr -d " ")" 00ff00ffff7f7fff
 touch "$tmp/crash"; await crashed; await again
 check "Xwayland restarts" "$(grep -c 'started xwayland-satellite' "$tmp/log")" 2
 pkill -TERM -f "dwm-bridge --test --private-desktop bash $tmp/run.sh"; wait
@@ -275,9 +324,14 @@ echo > "$tmp/fifo"; wait
 # The groups do not see each other's windows.
 x_files() { ls -A /tmp/.X11-unix /tmp/.X*-lock 2>/dev/null | tr '\n' ' '; }
 x_before=$(x_files)
-(visible_windows) > "$all/1" 2>&1 &
-(clipboard; x11; drag) > "$all/2" 2>&1 &
-(tray) > "$all/3" 2>&1 &
+group() { # number, tests...
+    n=$1; shift
+    for f; do case $wanted in *" $f "*) "$f" ;; esac; done > "$all/$n" 2>&1
+}
+wanted=" ${*:-visible_windows clipboard x11 drag tray} "
+(group 1 visible_windows) &
+(group 2 clipboard x11 drag) &
+(group 3 tray) &
 wait
 { cat "$all"/[123]
 check "no leftovers" "$(ls -d /mnt/wslg/dwm-bridge-* 2>/dev/null | wc -l)" 0
