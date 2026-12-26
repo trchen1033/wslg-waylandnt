@@ -1,0 +1,64 @@
+Handle X11 events that libxcb has read while waiting for a reply. Without this, copying from
+X11 applications sometimes hangs until something else happens.
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 715e3d7..1772a88 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -227,8 +227,6 @@ pub fn main(mut data: impl RunData) -> Option<()> {
+     info!("Systemd support disabled.");
+ 
+     loop {
+-        xstate.handle_events(&mut server_state);
+-
+         display.dispatch_clients(&mut *server_state).unwrap();
+         server_state.run();
+         display.flush_clients().unwrap();
+@@ -245,7 +243,14 @@ pub fn main(mut data: impl RunData) -> Option<()> {
+             xstate.update_global_scale(scale);
+         }
+ 
+-        match poll(&mut fds, None) {
++        // Everything above may have made requests to the X server, and libxcb queues the events that
++        // it reads while waiting for a reply. `poll` does not know about those, so this has to come
++        // last, and it must not block if handling them can have queued something elsewhere.
++        let timeout = xstate
++            .handle_events(&mut server_state)
++            .then_some(Timespec { tv_sec: 0, tv_nsec: 0 });
++
++        match poll(&mut fds, timeout.as_ref()) {
+             Ok(_) => {
+                 if !fds[3].revents().is_empty() {
+                     let status = xwayland_exit_code(&mut quit_rx);
+diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
+index e685d56..2a3a70d 100644
+--- a/src/xstate/mod.rs
++++ b/src/xstate/mod.rs
+@@ -336,7 +336,8 @@ impl XState {
+             .unwrap();
+     }
+ 
+-    pub fn handle_events(&mut self, server_state: &mut super::RealServerState) {
++    /// Returns whether there were any.
++    pub fn handle_events(&mut self, server_state: &mut super::RealServerState) -> bool {
+         macro_rules! unwrap_or_skip_bad_window_cont {
+             ($err:expr) => {
+                 unwrap_or_skip_bad_window!($err, continue)
+@@ -344,7 +345,9 @@ impl XState {
+         }
+ 
+         let mut ignored_windows = Vec::new();
++        let mut handled = false;
+         while let Some(event) = self.connection.poll_for_event().unwrap() {
++            handled = true;
+             trace!("x11 event: {event:?}");
+ 
+             if self.handle_selection_event(&event, server_state) {
+@@ -520,6 +523,7 @@ impl XState {
+ 
+             server_state.run();
+         }
++        handled
+     }
+ 
+     /// Write `WM_STATE = NormalState` on `window`.
